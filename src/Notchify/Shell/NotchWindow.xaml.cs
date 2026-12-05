@@ -99,6 +99,7 @@ public partial class NotchWindow : Window, INotchShell
         _clockTimer.Start();
         _topmostTimer.Start();
         GoCollapsed(animate: false);
+        Dispatcher.BeginInvoke(Prewarm, DispatcherPriority.ApplicationIdle);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -383,7 +384,7 @@ public partial class NotchWindow : Window, INotchShell
         _state = NotchState.Expanded;
         PillHost.Visibility = Visibility.Visible;
         _tab = tab ?? DefaultTab();
-        ShowTab(_tab);
+        ShowTab(_tab, animate: false);
         ShowLayer(ExpandedLayer);
         RefreshSize(animate: true);
         UpdateHeader();
@@ -569,26 +570,76 @@ public partial class NotchWindow : Window, INotchShell
     /// (the pill's clip reveals it) instead of on every frame, and the blurred shadow — re-rasterised whenever the pill
     /// resizes — is hidden until the motion ends.
     /// </summary>
+    // Animation timing: frames rendered and the longest gap between two, logged when a morph is slow.
+    private readonly System.Diagnostics.Stopwatch _morphClock = new();
+    private TimeSpan _lastFrame, _worstGap;
+    private int _frames;
+    private string _morphWhat = "";
+
+    private void OnMorphFrame(object? sender, EventArgs e)
+    {
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        if (now == _lastFrame) return; // same frame reported twice
+        if (_frames > 0 && now - _lastFrame > _worstGap) _worstGap = now - _lastFrame;
+        _lastFrame = now;
+        _frames++;
+    }
+
+    private void StartMorphTrace()
+    {
+        if (_morphClock.IsRunning) CompositionTarget.Rendering -= OnMorphFrame;
+        _frames = 0; _worstGap = TimeSpan.Zero; _lastFrame = TimeSpan.Zero;
+        _morphWhat = _state.ToString();
+        _morphClock.Restart();
+        CompositionTarget.Rendering += OnMorphFrame;
+    }
+
+    private void StopMorphTrace()
+    {
+        if (!_morphClock.IsRunning) return;
+        _morphClock.Stop();
+        CompositionTarget.Rendering -= OnMorphFrame;
+        var ms = _morphClock.Elapsed.TotalMilliseconds;
+        var fps = _frames / Math.Max(0.001, ms / 1000);
+        if (TraceAnimations || _worstGap.TotalMilliseconds > 50)
+            Log.Info($"anim {_morphWhat}: {ms:0} ms, {_frames} frames ({fps:0} fps), worst gap {_worstGap.TotalMilliseconds:0} ms, tier {RenderCapability.Tier >> 16}");
+    }
+
+    private const bool TraceAnimations = false;
+
     private void BeginMorph(double w, double h)
     {
+        StartMorphTrace();
         _morphing = true;
+        Controls.SpectrumBars.Hold = true;
         ShadowHost.BeginAnimation(OpacityProperty, null);
         ShadowHost.Opacity = 0;
         ShadowHost.Visibility = Visibility.Hidden; // hidden elements skip rendering, so the blur isn't recomputed
         if (_state == NotchState.Expanded)
         {
-            var m = ExpandedLayer.Margin;
-            var scale = ExpandedLayer.LayoutTransform is ScaleTransform st ? st.ScaleX : 1;
-            ExpandedLayer.Width = Math.Max(0, (w - m.Left - m.Right) / scale);
-            ExpandedLayer.Height = Math.Max(0, (h - m.Top - m.Bottom) / scale);
-            ExpandedLayer.HorizontalAlignment = HorizontalAlignment.Center;
-            ExpandedLayer.VerticalAlignment = VerticalAlignment.Top;
+            BeginMorphLayout(w, h);
+            // Draw the panel once into a bitmap and just move that while the pill grows, instead of re-rendering
+            // every card (and their shadow effects) on each frame.
+            if (ExpandedLayer.CacheMode == null)
+                ExpandedLayer.CacheMode = new BitmapCache { RenderAtScale = 1, SnapsToDevicePixels = true, EnableClearType = false };
         }
         else ReleaseExpandedLayer();
     }
 
+    private void BeginMorphLayout(double w, double h)
+    {
+        var m = ExpandedLayer.Margin;
+        var scale = ExpandedLayer.LayoutTransform is ScaleTransform st ? st.ScaleX : 1;
+        ExpandedLayer.Width = Math.Max(0, (w - m.Left - m.Right) / scale);
+        ExpandedLayer.Height = Math.Max(0, (h - m.Top - m.Bottom) / scale);
+        ExpandedLayer.HorizontalAlignment = HorizontalAlignment.Center;
+        ExpandedLayer.VerticalAlignment = VerticalAlignment.Top;
+    }
+
     private void EndMorph()
     {
+        StopMorphTrace();
+        Controls.SpectrumBars.Hold = false;
         ReleaseExpandedLayer();
         UpdateClip();
         UpdateGlass();
@@ -600,6 +651,7 @@ public partial class NotchWindow : Window, INotchShell
 
     private void ReleaseExpandedLayer()
     {
+        ExpandedLayer.CacheMode = null; // back to crisp, live rendering (ClearType text, live controls)
         if (double.IsNaN(ExpandedLayer.Width) && double.IsNaN(ExpandedLayer.Height)) return;
         ExpandedLayer.Width = double.NaN;
         ExpandedLayer.Height = double.NaN;
@@ -1336,12 +1388,10 @@ public partial class NotchWindow : Window, INotchShell
         menu.Items.Add(settings);
     }
 
-    private void ShowTab(string id)
+    private FrameworkElement? GetOrCreateView(string id)
     {
         var module = Notch.Modules.Get(id);
-        if (module == null || !module.HasTab) return;
-        _tab = id;
-        SettingsStore.Current.Behavior.LastTab = id;
+        if (module == null || !module.HasTab) return null;
         if (!_views.TryGetValue(id, out var view))
         {
             try { view = module.CreateView() ?? new TextBlock { Text = module.Title }; }
@@ -1352,6 +1402,41 @@ public partial class NotchWindow : Window, INotchShell
             }
             _views[id] = view; // views are cached: switching tabs never tears down running work
         }
+        return view;
+    }
+
+    /// <summary>
+    /// Build and lay out the tabs you're likely to open, invisibly, while the notch is idle. Creating a view and
+    /// its first layout took ~300 ms, which froze the very first open and made it jump instead of grow.
+    /// </summary>
+    private void Prewarm()
+    {
+        if (_state != NotchState.Collapsed) return;
+        try
+        {
+            var b = SettingsStore.Current.Behavior;
+            var first = DefaultTab();
+            foreach (var id in new[] { first, b.LastTab, "shelf" }.Distinct()) GetOrCreateView(id);
+            if (!_views.TryGetValue(first, out var view)) return;
+            var a = SettingsStore.Current.Appearance;
+            TabContent.Content = view;
+            _tab = first;
+            BeginMorphLayout(a.ExpandedWidth, a.ExpandedHeight + _headerExtra);
+            ExpandedLayer.Visibility = Visibility.Hidden; // laid out, never drawn
+            ExpandedLayer.Measure(new Size(ExpandedLayer.Width, ExpandedLayer.Height));
+            ExpandedLayer.Arrange(new Rect(0, 0, ExpandedLayer.Width, ExpandedLayer.Height));
+            ExpandedLayer.Visibility = Visibility.Collapsed;
+            ReleaseExpandedLayer();
+        }
+        catch (Exception ex) { Log.Info("prewarm: " + ex.Message); }
+    }
+
+    private void ShowTab(string id, bool animate = true)
+    {
+        var view = GetOrCreateView(id);
+        if (view == null) return;
+        _tab = id;
+        SettingsStore.Current.Behavior.LastTab = id;
         TabContent.Content = view;
         if (LayoutEditor.IsEditing) RebuildTabs(); // highlight the current chip
         UpdateEditButtons();
@@ -1363,6 +1448,9 @@ public partial class NotchWindow : Window, INotchShell
         // With labels only on the open tab, widths change as you switch, so re-fit the row.
         if (SettingsStore.Current.Appearance.TabLabels == "Selected") LayoutTabs();
         else UpdateMoreButton();
+        // While the panel itself is opening it already fades in; a second animation inside it would force a full
+        // redraw every frame (and defeat the bitmap cache used during the open).
+        if (!animate) { TabContent.BeginAnimation(OpacityProperty, null); TabContent.Opacity = 1; return; }
         Fade(TabContent, 0.2, 1, 200, 0);
         Rise(TabContent, 6, 240);
     }

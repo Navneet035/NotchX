@@ -91,60 +91,171 @@ public sealed class ShelfService
         data.GetDataPresent(System.Windows.DataFormats.Bitmap) || data.GetDataPresent("UniformResourceLocatorW") ||
         data.GetDataPresent("text/x-moz-url") || data.GetDataPresent(System.Windows.DataFormats.Html);
 
-    /// <summary>Put whatever was dropped on the shelf. Returns false when nothing usable was found.</summary>
+    /// <summary>
+    /// Put whatever was dropped on the shelf. Each source is tried on its own, so one that fails (browsers reject
+    /// some requests) never stops the next. Shows a short confirmation, or says why nothing was added.
+    /// </summary>
     public async Task<bool> AddFromDropAsync(System.Windows.IDataObject data)
     {
-        try
+        // The drag data is only valid during the drop itself: read everything before the first await.
+        string[]? files = Try(() => data.GetData(System.Windows.DataFormats.FileDrop) as string[], "files");
+        List<string>? saved = files is { Length: > 0 } ? null : Try(() => SaveVirtualFiles(data), "virtual files");
+        var url = Try(() => ImageUrl(data), "url");
+        var bmp = Try(() => data.GetData(System.Windows.DataFormats.Bitmap) as BitmapSource, "bitmap");
+        bmp?.Freeze();
+
+        List<string>? added = null;
+        if (files is { Length: > 0 }) added = files.ToList();
+        else if (saved is { Count: > 0 }) added = saved;
+        // Prefer the original file from the web (full quality, real format) over a rendered bitmap.
+        else if (url != null && await DownloadAsync(url) is { } downloaded) added = new() { downloaded };
+        else if (bmp != null)
         {
-            if (data.GetData(System.Windows.DataFormats.FileDrop) is string[] { Length: > 0 } files) { Add(files); return true; }
-            if (SaveVirtualFiles(data) is { Count: > 0 } saved) { Add(saved); return true; }
-            // The drag data is only valid during the drop itself: read everything before the first await.
-            var url = ImageUrl(data);
-            var bmp = data.GetData(System.Windows.DataFormats.Bitmap) as BitmapSource;
-            bmp?.Freeze();
-            // Prefer the original file from the web (full quality, real format) over the rendered bitmap.
-            if (url != null && await DownloadAsync(url) is { } downloaded) { Add(new[] { downloaded }); return true; }
-            if (bmp != null)
+            try
             {
-                var path = Unique(System.IO.Path.Combine(Paths.Shelf, $"Image {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png"));
                 Directory.CreateDirectory(Paths.Shelf);
+                var path = Unique(System.IO.Path.Combine(Paths.Shelf, $"Image {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png"));
                 ClipboardService.SavePng(bmp, path);
-                Add(new[] { path });
-                return true;
+                added = new() { path };
             }
+            catch (Exception ex) { Log.Error("shelf drop bitmap", ex); }
         }
-        catch (Exception ex) { Log.Error("shelf drop", ex); }
+
+        if (added is { Count: > 0 })
+        {
+            Add(added);
+            return true;
+        }
+        Log.Info("shelf drop: nothing usable; formats = " + string.Join(", ", Try(() => data.GetFormats(false), "formats") ?? Array.Empty<string>()));
+        Notch.Hub.Notify(Glyphs.Warning, "Couldn't add that to the Shelf", "The app didn't share a file or image. Try saving it first.",
+            Ui.Orange, IslandPriority.Normal, 4, "shelf-drop", "shelf");
         return false;
+
+        static T? Try<T>(Func<T?> read, string what) where T : class
+        {
+            try { return read(); }
+            catch (Exception ex) { Log.Info($"shelf drop {what}: {ex.Message}"); return null; }
+        }
     }
 
     private static List<string> SaveVirtualFiles(System.Windows.IDataObject data)
     {
         var result = new List<string>();
-        if (data.GetData("FileGroupDescriptorW") is not MemoryStream desc) return result;
-        var bytes = desc.ToArray();
-        if (bytes.Length < 4) return result;
+        if (!data.GetDataPresent("FileGroupDescriptorW")) return result;
+        var bytes = ReadOle(data, "FileGroupDescriptorW", -1);
+        if (bytes == null || bytes.Length < 4) return result;
         // FILEGROUPDESCRIPTORW: a count, then FILEDESCRIPTORW records of 592 bytes with the name at offset 72.
-        var count = BitConverter.ToInt32(bytes, 0);
-        // WPF's IDataObject only exposes the first FileContents stream.
-        if (count < 1 || bytes.Length < 4 + 592) return result;
-        var name = System.Text.Encoding.Unicode.GetString(bytes, 4 + 72, 520).Split('\0')[0];
-        name = SafeName(string.IsNullOrWhiteSpace(name) ? $"Dropped {DateTime.Now:yyyy-MM-dd HH.mm.ss}" : name);
-        if (data.GetData("FileContents") is not MemoryStream content || content.Length == 0) return result;
+        var count = Math.Min(BitConverter.ToInt32(bytes, 0), 50);
         Directory.CreateDirectory(Paths.Shelf);
-        var path = Unique(System.IO.Path.Combine(Paths.Shelf, name));
-        using (var fs = File.Create(path)) content.WriteTo(fs);
-        result.Add(path);
+        for (var i = 0; i < count && bytes.Length >= 4 + (i + 1) * 592; i++)
+        {
+            var offset = 4 + i * 592;
+            var attributes = BitConverter.ToUInt32(bytes, offset + 52);
+            if ((attributes & 0x10) != 0) continue; // a folder entry
+            var name = System.Text.Encoding.Unicode.GetString(bytes, offset + 72, 520).Split('\0')[0];
+            // Browsers ask for the item by its index; WPF's own GetData uses -1, which they reject (DV_E_FORMATETC).
+            var content = ReadOle(data, "FileContents", i);
+            if (content == null || content.Length == 0) continue;
+            name = SafeName(string.IsNullOrWhiteSpace(name) ? $"Dropped {DateTime.Now:yyyy-MM-dd HH.mm.ss}" + SniffExtension(content) : name);
+            if (System.IO.Path.GetExtension(name).Length == 0) name += SniffExtension(content);
+            var path = Unique(System.IO.Path.Combine(Paths.Shelf, name));
+            File.WriteAllBytes(path, content);
+            result.Add(path);
+        }
         return result;
+    }
+
+    /// <summary>Read one clipboard/drag format straight from the OLE data object, as a stream or global memory.</summary>
+    private static byte[]? ReadOle(System.Windows.IDataObject data, string format, int index)
+    {
+        if (data is not System.Runtime.InteropServices.ComTypes.IDataObject com) return null;
+        var fmt = new System.Runtime.InteropServices.ComTypes.FORMATETC
+        {
+            cfFormat = unchecked((short)System.Windows.DataFormats.GetDataFormat(format).Id),
+            dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT,
+            lindex = index,
+            ptd = IntPtr.Zero,
+            tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL | System.Runtime.InteropServices.ComTypes.TYMED.TYMED_ISTREAM,
+        };
+        com.GetData(ref fmt, out var medium);
+        try
+        {
+            if (medium.tymed == System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL)
+            {
+                var size = (int)GlobalSize(medium.unionmember);
+                var ptr = GlobalLock(medium.unionmember);
+                try
+                {
+                    var buffer = new byte[size];
+                    System.Runtime.InteropServices.Marshal.Copy(ptr, buffer, 0, size);
+                    return buffer;
+                }
+                finally { GlobalUnlock(medium.unionmember); }
+            }
+            if (medium.tymed == System.Runtime.InteropServices.ComTypes.TYMED.TYMED_ISTREAM)
+            {
+                var stream = (System.Runtime.InteropServices.ComTypes.IStream)System.Runtime.InteropServices.Marshal.GetObjectForIUnknown(medium.unionmember);
+                try
+                {
+                    using var ms = new MemoryStream();
+                    var chunk = new byte[64 * 1024];
+                    var readPtr = System.Runtime.InteropServices.Marshal.AllocCoTaskMem(sizeof(int));
+                    try
+                    {
+                        while (true)
+                        {
+                            stream.Read(chunk, chunk.Length, readPtr);
+                            var read = System.Runtime.InteropServices.Marshal.ReadInt32(readPtr);
+                            if (read <= 0) break;
+                            ms.Write(chunk, 0, read);
+                            if (ms.Length > 512L * 1024 * 1024) break; // sanity cap
+                        }
+                    }
+                    finally { System.Runtime.InteropServices.Marshal.FreeCoTaskMem(readPtr); }
+                    return ms.ToArray();
+                }
+                finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(stream); }
+            }
+            return null;
+        }
+        finally { ReleaseStgMedium(ref medium); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("ole32.dll")] private static extern void ReleaseStgMedium(ref System.Runtime.InteropServices.ComTypes.STGMEDIUM medium);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern UIntPtr GlobalSize(IntPtr h);
+
+    /// <summary>Pick a file extension from the first bytes, for downloads and drops that don't name one.</summary>
+    private static string SniffExtension(byte[] b)
+    {
+        bool Starts(params byte[] sig) => b.Length >= sig.Length && sig.Select((x, i) => b[i] == x).All(x => x);
+        if (Starts(0x89, 0x50, 0x4E, 0x47)) return ".png";
+        if (Starts(0xFF, 0xD8, 0xFF)) return ".jpg";
+        if (Starts(0x47, 0x49, 0x46, 0x38)) return ".gif";
+        if (Starts(0x42, 0x4D)) return ".bmp";
+        if (b.Length >= 12 && Starts(0x52, 0x49, 0x46, 0x46) && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) return ".webp";
+        if (b.Length >= 12 && b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70) return b[8] == 0x61 && b[9] == 0x76 ? ".avif" : ".heic";
+        if (Starts(0x25, 0x50, 0x44, 0x46)) return ".pdf";
+        if (Starts(0x50, 0x4B, 0x03, 0x04)) return ".zip";
+        return "";
     }
 
     private static string? ImageUrl(System.Windows.IDataObject data)
     {
-        string? Text(string format) => data.GetData(format) switch
+        string? Text(string format)
         {
-            string s => s,
-            MemoryStream ms => System.Text.Encoding.Unicode.GetString(ms.ToArray()),
-            _ => null,
-        };
+            try
+            {
+                return data.GetData(format) switch
+                {
+                    string s => s,
+                    MemoryStream ms => System.Text.Encoding.Unicode.GetString(ms.ToArray()),
+                    _ => null,
+                };
+            }
+            catch { return null; }
+        }
         // An <img src> in the dragged HTML is the image itself; the URL format may be the page link around it.
         if (Text(System.Windows.DataFormats.Html) is { } html &&
             System.Text.RegularExpressions.Regex.Match(html, "<img[^>]+src=\"(https?://[^\"]+)\"", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m)
@@ -158,20 +269,24 @@ public sealed class ShelfService
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            using var res = await Http.Client.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            if (!res.IsSuccessStatusCode) return null;
-            var type = res.Content.Headers.ContentType?.MediaType ?? "";
-            if (!type.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return null; // a web page, not a picture
-            var ext = type.ToLowerInvariant() switch
-            {
-                "image/jpeg" => ".jpg", "image/png" => ".png", "image/gif" => ".gif", "image/webp" => ".webp",
-                "image/bmp" => ".bmp", "image/svg+xml" => ".svg", "image/avif" => ".avif", _ => ".img",
-            };
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url);
+            // Many image hosts refuse non-browser clients; ask like a browser fetching an image would.
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36");
+            req.Headers.TryAddWithoutValidation("Accept", "image/avif,image/webp,image/png,image/*;q=0.8,*/*;q=0.5");
+            using var res = await Http.Client.SendAsync(req, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            if (!res.IsSuccessStatusCode) { Log.Info($"shelf download: HTTP {(int)res.StatusCode}"); return null; }
+            var bytes = await res.Content.ReadAsByteArrayAsync(cts.Token);
+            var type = res.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+            // Trust the bytes over the header (CDNs often say application/octet-stream).
+            var ext = SniffExtension(bytes);
+            if (ext.Length == 0)
+                ext = type switch { "image/svg+xml" => ".svg", _ when type.StartsWith("image/") => ".img", _ => "" };
+            if (ext.Length == 0) return null; // a web page, not a picture or file
             var name = System.IO.Path.GetFileNameWithoutExtension(Uri.UnescapeDataString(new Uri(url).AbsolutePath));
             name = SafeName(string.IsNullOrWhiteSpace(name) ? $"Image {DateTime.Now:yyyy-MM-dd HH.mm.ss}" : name);
             Directory.CreateDirectory(Paths.Shelf);
             var path = Unique(System.IO.Path.Combine(Paths.Shelf, name + ext));
-            await using (var fs = File.Create(path)) await res.Content.CopyToAsync(fs, cts.Token);
+            await File.WriteAllBytesAsync(path, bytes, cts.Token);
             return path;
         }
         catch (Exception ex) { Log.Info("shelf download: " + ex.Message); return null; }
