@@ -18,6 +18,8 @@ public sealed class ProviderUsage : ObservableObject
     public double? WindowUsed { get; set; }
     public string WindowLabel { get; set; } = "";
     public string WindowResets { get; set; } = "";
+    /// <summary>Tokens used in the current window, when no % is known (shown on the chip instead of a dash).</summary>
+    public long? WindowTokens { get; set; }
     public double? WeeklyUsed { get; set; }
     public string WeeklyLabel { get; set; } = "";
     public long TokensToday { get; set; }
@@ -88,7 +90,8 @@ public sealed class AiUsageService
                 }
                 else
                 {
-                    a.Text = $"{p.ShortName} –";
+                    // No limit % available: show this window's usage rather than a bare dash.
+                    a.Text = p.WindowTokens is > 0 ? $"{p.ShortName} {Ui.FormatTokens(p.WindowTokens.Value)}" : $"{p.ShortName} –";
                     a.Progress = null;
                     a.Accent = Ui.Gray;
                 }
@@ -159,6 +162,7 @@ public sealed class AiUsageService
         var dir = ClaudeDir();
         p.WeeklyUsed = null;
         p.WeeklyLabel = "";
+        p.WindowTokens = null;
         if (!Directory.Exists(dir)) { p.Available = false; p.WindowUsed = null; p.Status = "No Claude Code logs found"; return; }
         p.Available = true;
 
@@ -187,6 +191,7 @@ public sealed class AiUsageService
         if (blockStart is { } bs && DateTime.Now < bs.AddHours(5))
         {
             var blockTokens = ordered.Where(r => r.Time >= bs).Sum(r => r.Total);
+            p.WindowTokens = blockTokens;
             var budget = SettingsStore.Current.AiUsage.ClaudeWindowTokenBudget;
             p.WindowUsed = budget > 0 ? Math.Min(1.5, (double)blockTokens / budget) : null;
             p.WindowLabel = $"5-hour window · {Ui.FormatTokens(blockTokens)} tokens · ${ordered.Where(r => r.Time >= bs).Sum(Cost):0.00}";
@@ -257,16 +262,24 @@ public sealed class AiUsageService
     private static async Task<ClaudeLimits?> FetchClaudeLimitsAsync()
     {
         var file = Path.Combine(ClaudeConfigRoot(), ".credentials.json");
-        if (!File.Exists(file)) return null;
+        if (!File.Exists(file)) { Log.Info("claude limits: no Claude Code sign-in file"); return null; }
         string? token;
         using (var creds = JsonDocument.Parse(await File.ReadAllTextAsync(file)))
         {
-            if (!creds.RootElement.TryGetProperty("claudeAiOauth", out var oauth)) return null;
+            if (!creds.RootElement.TryGetProperty("claudeAiOauth", out var oauth)) { Log.Info("claude limits: sign-in file has no claude.ai login"); return null; }
             token = oauth.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
+            // Renew a minute early so a request never goes out with a token that expires mid-flight.
             if (oauth.TryGetProperty("expiresAt", out var exp) && exp.ValueKind == JsonValueKind.Number &&
-                DateTimeOffset.FromUnixTimeMilliseconds(exp.GetInt64()) <= DateTimeOffset.UtcNow) return null;
+                DateTimeOffset.FromUnixTimeMilliseconds(exp.GetInt64()) is var expires && expires <= DateTimeOffset.UtcNow.AddMinutes(1))
+            {
+                // Claude Code only renews its sign-in while the CLI runs; people who use it from the desktop app
+                // or rarely open a terminal end up with an expired one. Renew it the way Claude Code does.
+                var refresh = oauth.TryGetProperty("refreshToken", out var rt) ? rt.GetString() : null;
+                token = string.IsNullOrEmpty(refresh) ? null : await RenewClaudeSignInAsync(file, refresh);
+                if (token == null) { Log.Info($"claude limits: sign-in expired {expires.LocalDateTime:g} and could not be renewed"); return null; }
+            }
         }
-        if (string.IsNullOrEmpty(token)) return null;
+        if (string.IsNullOrEmpty(token)) { Log.Info("claude limits: no access token"); return null; }
 
         using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -287,7 +300,61 @@ public sealed class AiUsageService
         }
         var (session, sessionResets) = Window("five_hour");
         var (weekly, weeklyResets) = Window("seven_day");
-        return session == null && weekly == null ? null : new ClaudeLimits(session, sessionResets, weekly, weeklyResets, DateTime.Now);
+        if (session == null && weekly == null)
+        {
+            Log.Info("claude limits: response had no limits; fields = " + string.Join(", ", root.EnumerateObject().Select(p => $"{p.Name}:{p.Value.ValueKind}")));
+            return null;
+        }
+        Log.Info($"claude limits: ok, session {session:P0}, weekly {weekly:P0}");
+        return new ClaudeLimits(session, sessionResets, weekly, weeklyResets, DateTime.Now);
+    }
+
+    private static readonly SemaphoreSlim RenewLock = new(1, 1);
+
+    /// <summary>
+    /// Exchange Claude Code's refresh token for a new sign-in (as Claude Code itself does) and write it back to its
+    /// credentials file, so the CLI keeps working with the rotated tokens. The file is only rewritten after a
+    /// successful renewal, atomically, and every other field in it is kept. Returns the new access token.
+    /// </summary>
+    private static async Task<string?> RenewClaudeSignInAsync(string file, string refreshToken)
+    {
+        await RenewLock.WaitAsync();
+        try
+        {
+            var body = JsonSerializer.Serialize(new
+            {
+                grant_type = "refresh_token",
+                refresh_token = refreshToken,
+                client_id = "9d1c250a-e61b-44d9-88ed-5944d1962f5e", // Claude Code's public OAuth client
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://console.anthropic.com/v1/oauth/token")
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+            };
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var res = await Http.Client.SendAsync(req, cts.Token);
+            if (!res.IsSuccessStatusCode) { Log.Info($"claude sign-in renewal: HTTP {(int)res.StatusCode}"); return null; }
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+            var r = doc.RootElement;
+            var access = r.TryGetProperty("access_token", out var a) ? a.GetString() : null;
+            if (string.IsNullOrEmpty(access)) { Log.Info("claude sign-in renewal: no token in reply"); return null; }
+            var newRefresh = r.TryGetProperty("refresh_token", out var nr) ? nr.GetString() : null;
+            var expiresIn = r.TryGetProperty("expires_in", out var ei) && ei.ValueKind == JsonValueKind.Number ? ei.GetInt64() : 3600;
+
+            // Write back, keeping everything else (scopes, subscription type, other keys) untouched.
+            var node = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(file))!;
+            var oauth = node["claudeAiOauth"]!.AsObject();
+            oauth["accessToken"] = access;
+            if (!string.IsNullOrEmpty(newRefresh)) oauth["refreshToken"] = newRefresh;
+            oauth["expiresAt"] = DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToUnixTimeMilliseconds();
+            var temp = file + ".notchx-tmp";
+            await File.WriteAllTextAsync(temp, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, file, overwrite: true);
+            Log.Info("claude sign-in renewed");
+            return access;
+        }
+        catch (Exception ex) { Log.Info("claude sign-in renewal: " + ex.Message); return null; }
+        finally { RenewLock.Release(); }
     }
 
     private static IEnumerable<UsageRow> ParseClaudeFile(string file, long offset, HashSet<string>? seen)
