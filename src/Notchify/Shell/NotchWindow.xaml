@@ -17,8 +17,11 @@
         <DataTemplate DataType="{x:Type core:LiveActivity}">
             <StackPanel Orientation="Horizontal" Margin="7,0" Background="Transparent" ToolTip="{Binding Detail}"
                         MouseLeftButtonUp="Activity_Click" Tag="{Binding}">
-                <Grid Width="20" Height="20" VerticalAlignment="Center">
-                    <Border CornerRadius="5" Visibility="{Binding HasImage, Converter={StaticResource Vis}}">
+                <Grid Width="22" Height="22" VerticalAlignment="Center" Visibility="{Binding HasIcon, Converter={StaticResource Vis}}">
+                    <Border CornerRadius="6" Visibility="{Binding HasImage, Converter={StaticResource Vis}}">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.55" Color="{Binding AccentColor}" />
+                        </Border.Effect>
                         <Border.Background>
                             <ImageBrush ImageSource="{Binding Image}" Stretch="UniformToFill" />
                         </Border.Background>

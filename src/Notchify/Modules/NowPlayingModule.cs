@@ -71,9 +71,12 @@ public sealed class NowPlayingModule : NotchModule
             });
     }
 
+    private MediaPill? _pill;
+
     private void OnMediaChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MediaService.IsPlaying) or nameof(MediaService.HasSession) or nameof(MediaService.Art))
+        if (e.PropertyName is nameof(MediaService.IsPlaying) or nameof(MediaService.HasSession) or nameof(MediaService.Art)
+            or nameof(MediaService.Title) or nameof(MediaService.Artist))
             UpdateActivity();
     }
 
@@ -104,8 +107,8 @@ public sealed class NowPlayingModule : NotchModule
             a.OpenTab = Id;
             a.Detail = $"{m.Title} — {m.Artist}";
             a.Text = s.LyricsInPill ? Notch.Lyrics.CurrentLine : "";
-            a.CompactContent ??= new SpectrumBars { Width = 22, Height = 14, BarCount = 4, Fill = m.ArtBrush, UseLiveAudio = s.SpectrumInPill };
-            if (a.CompactContent is SpectrumBars bars) bars.Fill = m.ArtBrush;
+            a.CompactContent = _pill ??= new MediaPill();
+            _pill.Update(m.Title, m.Artist, m.ArtBrush, showTitle: s.TitleInPill && !(s.LyricsInPill && !string.IsNullOrEmpty(a.Text)), live: s.SpectrumInPill);
         });
     }
 
@@ -128,4 +131,53 @@ internal static class MediaExtensions
     /// <summary>Lyrics only need ticking while something will show them.</summary>
     public static bool HasLyricsTimerNeeded(this MediaService m) =>
         SettingsStore.Current.Media.Lyrics && Notch.Lyrics.HasLyrics;
+}
+
+/// <summary>
+/// The closed-notch music view: song and artist beside the artwork, and live bars in the album's colour.
+/// Text crossfades when the track changes.
+/// </summary>
+internal sealed class MediaPill : System.Windows.Controls.StackPanel
+{
+    private readonly System.Windows.Controls.TextBlock _title = new()
+    {
+        FontSize = 12, FontWeight = System.Windows.FontWeights.SemiBold, VerticalAlignment = System.Windows.VerticalAlignment.Center,
+        Foreground = System.Windows.Media.Brushes.White, TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
+    };
+    private readonly System.Windows.Controls.TextBlock _artist = new()
+    {
+        FontSize = 11, VerticalAlignment = System.Windows.VerticalAlignment.Center, Margin = new System.Windows.Thickness(6, 0, 0, 0),
+        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)),
+        TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
+    };
+    private readonly System.Windows.Controls.StackPanel _text = new() { Orientation = System.Windows.Controls.Orientation.Horizontal, MaxWidth = 210, Margin = new System.Windows.Thickness(0, 0, 10, 0) };
+    private readonly SpectrumBars _bars = new() { Width = 22, Height = 14, BarCount = 4, VerticalAlignment = System.Windows.VerticalAlignment.Center };
+    private string _shown = "";
+
+    public MediaPill()
+    {
+        Orientation = System.Windows.Controls.Orientation.Horizontal;
+        VerticalAlignment = System.Windows.VerticalAlignment.Center;
+        _title.MaxWidth = 140;
+        _artist.MaxWidth = 90;
+        _text.Children.Add(_title);
+        _text.Children.Add(_artist);
+        Children.Add(_text);
+        Children.Add(_bars);
+    }
+
+    public void Update(string title, string artist, System.Windows.Media.Brush accent, bool showTitle, bool live)
+    {
+        _bars.Fill = accent;
+        _bars.UseLiveAudio = live;
+        _text.Visibility = showTitle && !string.IsNullOrWhiteSpace(title) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        var key = title + "\u0001" + artist;
+        if (key == _shown) return;
+        _shown = key;
+        _title.Text = title;
+        _artist.Text = artist;
+        _artist.Visibility = string.IsNullOrWhiteSpace(artist) ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+        if (SettingsStore.Current.Appearance.AnimationsEnabled)
+            _text.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(350)));
+    }
 }

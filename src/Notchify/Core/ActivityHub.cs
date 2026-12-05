@@ -26,11 +26,14 @@ public sealed class LiveActivity : ObservableObject
     public string Id { get; }
     /// <summary>Module id to open when the activity is clicked.</summary>
     public string? OpenTab { get; set; }
-    public string Glyph { get => _glyph; set => Set(ref _glyph, value); }
+    public string Glyph { get => _glyph; set { if (Set(ref _glyph, value)) Raise(nameof(HasIcon)); } }
+    /// <summary>False for text-only activities (the idle clock).</summary>
+    public bool HasIcon => _image != null || !string.IsNullOrEmpty(_glyph);
     public string Text { get => _text; set => Set(ref _text, value); }
     public string? Detail { get => _detail; set => Set(ref _detail, value); }
-    public Brush Accent { get => _accent; set => Set(ref _accent, value); }
-    public ImageSource? Image { get => _image; set { if (Set(ref _image, value)) Raise(nameof(HasImage)); } }
+    public Brush Accent { get => _accent; set { if (Set(ref _accent, value)) Raise(nameof(AccentColor)); } }
+    public Color AccentColor => _accent is SolidColorBrush b ? b.Color : Colors.White;
+    public ImageSource? Image { get => _image; set { if (Set(ref _image, value)) { Raise(nameof(HasImage)); Raise(nameof(HasIcon)); } } }
     public bool HasImage => _image != null;
     public double? Progress { get => _progress; set { if (Set(ref _progress, value)) Raise(nameof(HasProgress)); } }
     public bool HasProgress => _progress.HasValue;

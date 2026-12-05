@@ -797,7 +797,7 @@ public partial class NotchWindow : Window, INotchShell
         {
             Dispatcher.BeginInvoke(() => RefreshSize(animate: true), DispatcherPriority.Loaded);
             // Something new on the notch (music started, a timer, an agent): show it solid for a moment.
-            if (e.NewItems != null) { Unfade(); ScheduleIdleFade(); }
+            if (e.NewItems?.Cast<LiveActivity>().Any(a => a.Id != Services.IdleClockService.ActivityId) == true) { Unfade(); ScheduleIdleFade(); }
         }
     }
 

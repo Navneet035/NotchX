@@ -37,4 +37,5 @@ public static class Notch
     public static UpdateService Updates { get; } = new();
     public static MonitorControlService Monitors { get; } = new();
     public static DownloadProgressService Downloads { get; } = new();
+    public static IdleClockService IdleClock { get; } = new();
 }

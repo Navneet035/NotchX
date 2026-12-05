@@ -172,6 +172,9 @@ public sealed class AppearanceSettings
     public double BackgroundImageOpacity { get; set; } = 0.5;
     /// <summary>When the closed notch isn't being used it fades to <see cref="IdleOpacity"/>; it turns solid on hover or news.</summary>
     public bool IdleFade { get; set; } = true;
+    /// <summary>When nothing else is on the closed notch, show the time (and date) instead of an empty pill.</summary>
+    public bool IdleClock { get; set; } = true;
+    public bool IdleClockDate { get; set; } = true;
     /// <summary>How visible the idle closed notch stays, 0.15 (barely there) to 1 (solid).</summary>
     public double IdleOpacity { get; set; } = 0.45;
     /// <summary>How long the closed notch waits after the last use before fading.</summary>
@@ -268,6 +271,8 @@ public sealed class MediaSettings
     public bool LyricsInPill { get; set; } = false;
     public bool LiveSpectrum { get; set; } = true;
     public bool SpectrumInPill { get; set; } = false;
+    /// <summary>Song and artist on the closed notch next to the artwork.</summary>
+    public bool TitleInPill { get; set; } = true;
 }
 
 public sealed class WeatherSettings

@@ -62,6 +62,7 @@ public partial class App : Application
         Notch.Modules.StartEnabled();
         Notch.Updates.Start();
         Notch.Downloads.Start();
+        Notch.IdleClock.Start();
         Notch.Shelf.AutoClear();
         RegisterHotkeys();
         SetupTray();
