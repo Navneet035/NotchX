@@ -20,6 +20,15 @@ public partial class ShelfView : UserControl
         Notch.Shelf.Items.CollectionChanged += (_, _) => UpdateEmpty();
         Drop += OnDrop;
         UpdateEmpty();
+        // Islands wait while the notch is open, so Shelf actions report right here.
+        var hide = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        hide.Tick += (_, _) => { hide.Stop(); ActionStatus.Visibility = Visibility.Collapsed; };
+        Notch.Shelf.ActionResult += text => Dispatcher.Invoke(() =>
+        {
+            ActionStatus.Text = text;
+            ActionStatus.Visibility = Visibility.Visible;
+            hide.Stop(); hide.Start();
+        });
     }
 
     private void UpdateEmpty() => Empty.Visibility = Notch.Shelf.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -152,6 +161,22 @@ public partial class ShelfView : UserControl
         var paths = i.Selected ? Notch.Shelf.Items.Where(x => x.Selected).Select(x => x.Path).ToList() : new List<string> { i.Path };
         ShareService.ShareFiles(paths);
     }
+    // ----- toolbar: work on the selection, or the newest image when nothing is selected -----
+    private List<ShelfItem> SelectedImages()
+    {
+        var sel = Notch.Shelf.Items.Where(i => i.Selected && i.IsImage).ToList();
+        if (sel.Count == 0 && Notch.Shelf.Items.FirstOrDefault(i => i.IsImage) is { } first) sel.Add(first);
+        if (sel.Count == 0) { ActionStatus.Text = "Add or select an image first"; ActionStatus.Visibility = Visibility.Visible; }
+        return sel;
+    }
+    private void ShareBar_Click(object sender, RoutedEventArgs e) => ShareService.ShareFiles(Notch.Shelf.Selection.Select(i => i.Path).ToList());
+    private async void TextBar_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedImages().FirstOrDefault() is not { } i) return;
+        ActionStatus.Text = "Reading text…"; ActionStatus.Visibility = Visibility.Visible;
+        await Notch.Shelf.CopyTextAsync(i);
+    }
+    private async void CompressBar_Click(object sender, RoutedEventArgs e) { foreach (var i in SelectedImages()) await Notch.Shelf.CompressAsync(i); }
     private async void CopyText_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i) await Notch.Shelf.CopyTextAsync(i); }
     private async void Compress_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i) await Notch.Shelf.CompressAsync(i); }
 }

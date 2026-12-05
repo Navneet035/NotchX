@@ -344,6 +344,14 @@ public sealed class ShelfService
     }
 
     /// <summary>Save a smaller JPEG copy of an image onto the shelf (quality and longest side from settings).</summary>
+    /// <summary>Last result of a Shelf action ("Text copied", "1.2 MB → 300 KB"), shown in the Shelf while it's open.</summary>
+    public event Action<string>? ActionResult;
+    private void Report(string glyph, string title, string? message, System.Windows.Media.Brush accent, string key)
+    {
+        ActionResult?.Invoke(message is { Length: > 0 } ? $"{title} · {message}" : title);
+        Notch.Hub.Notify(glyph, title, message, accent, IslandPriority.Low, 3, key);
+    }
+
     public async Task<string?> CompressAsync(ShelfItem item)
     {
         var s = SettingsStore.Current.Shelf;
@@ -375,16 +383,23 @@ public sealed class ShelfService
                 using (var fs = File.Create(path)) enc.Save(fs);
                 return path;
             });
-            Add(new[] { dest });
             var before = new FileInfo(src).Length;
             var after = new FileInfo(dest).Length;
-            Notch.Hub.Notify(Glyphs.Package, "Compressed", $"{Ui.FormatBytes(before)} → {Ui.FormatBytes(after)}", Ui.Green, IslandPriority.Low, 3, "shelf-compress");
+            if (after >= before)
+            {
+                // Screenshots and small PNGs are often already smaller than any JPEG: don't add a bigger "smaller" copy.
+                File.Delete(dest);
+                Report(Glyphs.Info, "Already as small as it gets", $"{item.Name} · {Ui.FormatBytes(before)}", Ui.Gray, "shelf-compress");
+                return null;
+            }
+            Add(new[] { dest });
+            Report(Glyphs.Package, "Smaller copy added", $"{Ui.FormatBytes(before)} → {Ui.FormatBytes(after)}", Ui.Green, "shelf-compress");
             return dest;
         }
         catch (Exception ex)
         {
             Log.Info("compress: " + ex.Message);
-            Notch.Hub.Notify(Glyphs.Info, "Couldn't compress that image", ex.Message, Ui.Orange, IslandPriority.Low, 4, "shelf-compress");
+            Report(Glyphs.Info, "Couldn't shrink that image", ex.Message, Ui.Orange, "shelf-compress");
             return null;
         }
     }
@@ -397,17 +412,17 @@ public sealed class ShelfService
             var text = await OcrService.RecognizeAsync(item.Path);
             if (string.IsNullOrWhiteSpace(text))
             {
-                Notch.Hub.Notify(Glyphs.Text, "No text found", item.Name, Ui.Gray, IslandPriority.Low, 3, "shelf-ocr");
+                Report(Glyphs.Text, "No text found", item.Name, Ui.Gray, "shelf-ocr");
                 return;
             }
             Notch.Clipboard.SetTextSilently(text.Trim());
             var preview = text.Trim().Replace('\n', ' ');
-            Notch.Hub.Notify(Glyphs.Copy, "Text copied", preview.Length > 60 ? preview[..60] + "…" : preview, Ui.Green, IslandPriority.Low, 3, "shelf-ocr");
+            Report(Glyphs.Copy, "Text copied", preview.Length > 60 ? preview[..60] + "…" : preview, Ui.Green, "shelf-ocr");
         }
         catch (Exception ex)
         {
             Log.Info("shelf ocr: " + ex.Message);
-            Notch.Hub.Notify(Glyphs.Info, "Couldn't read text", ex.Message, Ui.Orange, IslandPriority.Low, 4, "shelf-ocr");
+            Report(Glyphs.Info, "Couldn't read text", ex.Message, Ui.Orange, "shelf-ocr");
         }
     }
 

@@ -7,17 +7,18 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-            <Button Style="{StaticResource ChipButton}" Click="Add_Click" Margin="0,0,6,0" ToolTip="Add an app, a folder like Downloads, a drive or a file — just type its name">
+        <StackPanel Margin="0,0,0,8">
+        <WrapPanel Orientation="Horizontal">
+            <Button Style="{StaticResource ChipButton}" Click="Add_Click" Margin="0,0,6,4" ToolTip="Add an app, a folder like Downloads, a drive or a file — just type its name">
                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE710;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Add" /></StackPanel>
             </Button>
-            <Button Style="{StaticResource ChipButton}" Click="Zip_Click" Margin="0,0,6,0" ToolTip="Compress the selection (or everything) into a .zip">
+            <Button Style="{StaticResource ChipButton}" Click="Zip_Click" Margin="0,0,6,4" ToolTip="Compress the selection (or everything) into a .zip">
                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE7B8;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Zip" /></StackPanel>
             </Button>
-            <Button Style="{StaticResource ChipButton}" Click="Unzip_Click" Margin="0,0,6,0" ToolTip="Expand selected archives">
+            <Button Style="{StaticResource ChipButton}" Click="Unzip_Click" Margin="0,0,6,4" ToolTip="Expand selected archives">
                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE8B7;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Unzip" /></StackPanel>
             </Button>
-            <Button x:Name="ConvertButton" Style="{StaticResource ChipButton}" Click="Convert_Click" Margin="0,0,6,0" ToolTip="Convert selected images / PDFs">
+            <Button x:Name="ConvertButton" Style="{StaticResource ChipButton}" Click="Convert_Click" Margin="0,0,6,4" ToolTip="Convert selected images / PDFs">
                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xEB9F;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Convert ▾" /></StackPanel>
                 <Button.ContextMenu>
                     <ContextMenu>
@@ -29,12 +30,23 @@
                     </ContextMenu>
                 </Button.ContextMenu>
             </Button>
-            <Button Style="{StaticResource ChipButton}" Click="Capture_Click" Margin="0,0,6,0" ToolTip="Capture a screen region onto the shelf">
+            <Button Style="{StaticResource ChipButton}" Click="ShareBar_Click" Margin="0,0,6,4" ToolTip="Share the selection (or everything) — Nearby Share, Phone Link to your phone, WhatsApp, mail…">
+                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE72D;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Share" /></StackPanel>
+            </Button>
+            <Button Style="{StaticResource ChipButton}" Click="TextBar_Click" Margin="0,0,6,4" ToolTip="Copy the text in the selected image (OCR)">
+                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Copy text" /></StackPanel>
+            </Button>
+            <Button Style="{StaticResource ChipButton}" Click="CompressBar_Click" Margin="0,0,6,4" ToolTip="Make a smaller JPEG copy of the selected images">
+                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE73F;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Shrink" /></StackPanel>
+            </Button>
+            <Button Style="{StaticResource ChipButton}" Click="Capture_Click" Margin="0,0,6,4" ToolTip="Capture a screen region onto the shelf">
                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE7A8;" FontSize="12" Margin="0,0,6,0" /><TextBlock Text="Capture" /></StackPanel>
             </Button>
-            <Button Style="{StaticResource ChipButton}" Click="Clear_Click" ToolTip="Remove everything from the shelf (files stay on disk)">
+            <Button Style="{StaticResource ChipButton}" Click="Clear_Click" Margin="0,0,6,4" ToolTip="Remove everything from the shelf (files stay on disk)">
                 <TextBlock Text="Clear" />
             </Button>
+        </WrapPanel>
+        <TextBlock x:Name="ActionStatus" Style="{StaticResource Caption}" Margin="2,2,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
         </StackPanel>
 
         <ListBox x:Name="Tiles" Grid.Row="1" SelectionMode="Extended" PreviewMouseMove="Tiles_MouseMove"

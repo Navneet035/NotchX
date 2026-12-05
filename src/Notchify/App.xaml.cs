@@ -69,6 +69,7 @@ public partial class App : Application
         SettingsStore.Changed += () => { RegisterHotkeys(); ApplyStartup(); UpdateTray(); };
 
         Log.Info($"{AppInfo.Name} {AppInfo.Version} started");
+        ShowWhatsNewOnce();
 
         // Developer helper: NotchX.exe --readme-shots <folder> saves fresh screenshots for the README.
         var shots = Array.IndexOf(e.Args, "--readme-shots");
@@ -78,6 +79,33 @@ public partial class App : Application
         // NotchX.exe --record-tour <folder> plays the tour and saves it as video frames (see RecordDemoTourAsync).
         var record = Array.IndexOf(e.Args, "--record-tour");
         if (record >= 0 && record + 1 < e.Args.Length) _ = window.RecordDemoTourAsync(e.Args[record + 1]);
+    }
+
+    /// <summary>After an update, say once what's new and where to find it.</summary>
+    private static void ShowWhatsNewOnce()
+    {
+        var b = SettingsStore.Current.Behavior;
+        if (b.LastRunVersion == AppInfo.Version) return;
+        b.LastRunVersion = AppInfo.Version;
+        SettingsStore.NotifyChanged();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            var island = new Island
+            {
+                Key = "whats-new",
+                Glyph = Glyphs.Info,
+                Title = $"{AppInfo.Name} {AppInfo.Version} is here",
+                Message = "Shelf share & text, Claude countdown, focus mode and more",
+                Accent = Ui.Accent,
+                Duration = TimeSpan.FromSeconds(12),
+                Priority = IslandPriority.Normal,
+            };
+            island.Actions.Add(new IslandAction("See what's new", () => Notch.Shell.ShowSettings("What's new"), true));
+            Notch.Hub.Show(island);
+        };
+        t.Start();
     }
 
     /// <summary>Start a fresh copy and quit this one.</summary>

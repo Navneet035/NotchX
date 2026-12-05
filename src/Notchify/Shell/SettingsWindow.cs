@@ -47,6 +47,7 @@ public sealed class SettingsWindow : Window
         _pages = new()
         {
             ("General", Glyphs.Settings, General),
+            ("What's new", Glyphs.Info, WhatsNew),
             ("Appearance", Glyphs.Color, Appearance),
             ("Features", Glyphs.Apps, Features),
             ("Behaviour", Glyphs.Mouse, Behaviour),
@@ -1309,6 +1310,33 @@ public sealed class SettingsWindow : Window
                 Chip("View log", (_, _) => Ui.OpenUrl(Log.FilePath), Glyphs.Document)),
             Header("Credits", "Lyrics by LRCLIB · Weather by Open-Meteo · Audio via NAudio. Inspired by Notchy for macOS."),
             Note($"© 2026 {AppInfo.Developer}."));
+    }
+
+    // ---------------- What's new ----------------
+
+    private UIElement WhatsNew()
+    {
+        UIElement Item(string title, string how, string? page = null, Action? run = null)
+        {
+            var stack = new StackPanel { Margin = new Thickness(0, 6, 0, 4) };
+            stack.Children.Add(Text(title, "Title", 13));
+            var t = Text(how, "Caption"); t.TextWrapping = TextWrapping.Wrap; stack.Children.Add(t);
+            if (page != null) stack.Children.Add(Buttons(Chip("Open " + page, (_, _) => Navigate(page), Glyphs.Settings)));
+            if (run != null) stack.Children.Add(Buttons(Chip("Try it", (_, _) => run(), Glyphs.Play)));
+            return stack;
+        }
+        return Page(
+            Header($"New in {AppInfo.Name} {AppInfo.Version}"),
+            Item("Fades when idle", "The closed notch turns see-through after a few seconds and comes back on hover.", "Appearance"),
+            Item("Shelf: Share, Copy text, Shrink", "New buttons at the top of the Shelf (and on right-click): share to your phone or other apps, copy the text in an image, make a smaller copy. Old items can clear themselves.", "Screen Capture",
+                () => { Close(); Notch.Shell.OpenTab("shelf"); }),
+            Item("Claude reset countdown", "The Claude chip shows when your 5-hour limit resets (\u201cClaude 63% · 1h37\u201d), warns near the weekly limit, and the AI tab has a 24-hour graph.", "AI Usage"),
+            Item("Focus mode mutes chat apps", "Start a Pomodoro focus session in the Timer tab: Discord, Telegram, WhatsApp, Slack and Teams go quiet until it ends.", "Timer"),
+            Item("Live download progress", "Browser downloads show on the notch with their speed while they run.", "Notifications"),
+            Item("Charging animation", "Plug in the charger to see it."),
+            Item("Album-colour tint", "While music plays the notch glows with the album's colour.", "Now Playing"),
+            Item("External monitors", "Add the Displays card on Home for brightness, contrast, volume and input of a monitor plugged in over HDMI / DisplayPort.", "Displays"),
+            Item("Updates", "New versions download from GitHub and install with one click.", "General"));
     }
 
     // ---------------- Quit ----------------

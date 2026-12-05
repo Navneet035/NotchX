@@ -194,6 +194,8 @@ public sealed class AppearanceSettings
 
 public sealed class BehaviorSettings
 {
+    /// <summary>Last version that ran; a newer one shows "What's new" once.</summary>
+    public string LastRunVersion { get; set; } = "";
     public bool HoverToOpen { get; set; } = true;
     public int HoverDelayMs { get; set; } = 180;
     public bool AutoCollapse { get; set; } = true;

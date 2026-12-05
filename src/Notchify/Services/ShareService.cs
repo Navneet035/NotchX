@@ -47,6 +47,10 @@ public static class ShareService
             }
             dtm.DataRequested += Handler;
             DataTransferManagerInterop.ShowShareUIForWindow(hwnd);
+            // The notch sits on top of everything: once the sheet is up, get the open panel out of its way.
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+            t.Tick += (_, _) => { t.Stop(); Notch.Shell.Collapse(); };
+            t.Start();
         }
         catch (Exception ex)
         {
