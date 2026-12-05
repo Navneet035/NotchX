@@ -26,11 +26,9 @@ public partial class ShelfView : UserControl
 
     private void OnDrop(object sender, DragEventArgs e)
     {
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
-        {
-            Notch.Shelf.Add(files);
-            e.Handled = true;
-        }
+        if (!ShelfService.CanAccept(e.Data)) return;
+        _ = Notch.Shelf.AddFromDropAsync(e.Data);
+        e.Handled = true;
     }
 
     private List<ShelfItem> Selected() =>

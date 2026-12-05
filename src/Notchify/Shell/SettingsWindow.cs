@@ -969,6 +969,8 @@ public sealed class SettingsWindow : Window
             Toggle("Copy to the clipboard", () => c.CopyToClipboard, v => c.CopyToClipboard = v),
             Toggle("Put it on the Shelf", () => c.AddToShelf, v => c.AddToShelf = v),
             Toggle("Save to a folder", () => c.SaveToFolder, v => c.SaveToFolder = v),
+            Toggle("Put Win+Shift+S / Print Screen shots on the Shelf too", () => c.ShelfWindowsScreenshots, v => c.ShelfWindowsScreenshots = v,
+                tip: "Screenshots from Windows' own tools stay in the clipboard and also appear on the Shelf. Shelf copies are deleted when you remove them."),
             Row("Folder", new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1026,7 +1028,9 @@ public sealed class SettingsWindow : Window
         var token = new PasswordBox { Password = Secrets.Unprotect(ai.CopilotTokenProtected) };
         token.LostFocus += (_, _) => { ai.CopilotTokenProtected = Secrets.Protect(token.Password); Changed(() => _ = Notch.AiUsage.RefreshAsync()); };
         return Page(
-            Note("Claude Code and Codex are read from local logs — nothing leaves your PC."),
+            Note("Claude Code and Codex tokens and cost are read from local logs."),
+            Toggle("Claude: real plan limits from your account", () => ai.ClaudeAccountLimits, v => { ai.ClaudeAccountLimits = v; _ = Notch.AiUsage.RefreshAsync(); },
+                tip: "Shows the 5-hour and weekly % exactly like Claude Code's /usage, using the Claude Code sign-in on this PC. Only api.anthropic.com is contacted. Off = estimate from local logs."),
             Field("Sections (order)", () => string.Join(", ", ai.Sections), v => ai.Sections = v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
                 "Any of: claude, codex, copilot, cursor"),
             Field("Claude projects folder", () => ai.ClaudeDir, v => ai.ClaudeDir = v, "Default: %USERPROFILE%\\.claude\\projects"),

@@ -85,6 +85,8 @@ public sealed class CaptureSettings
     public bool CopyToClipboard { get; set; } = true;
     public bool AddToShelf { get; set; } = true;
     public bool SaveToFolder { get; set; } = false;
+    /// <summary>Also put screenshots taken with Windows' own tools (Win+Shift+S, Print Screen, Snipping Tool) on the shelf.</summary>
+    public bool ShelfWindowsScreenshots { get; set; } = true;
     /// <summary>Empty = Pictures\Screenshots.</summary>
     public string Folder { get; set; } = "";
     public bool ShowPreview { get; set; } = true;
@@ -325,6 +327,11 @@ public sealed class AiUsageSettings
     public string CodexDir { get; set; } = "";
     /// <summary>Token budget per 5-hour Claude window used for the progress ring and alerts (0 = no alert).</summary>
     public long ClaudeWindowTokenBudget { get; set; } = 0;
+    /// <summary>
+    /// Ask Anthropic for the real plan limits (5-hour session and weekly %, like Claude Code's /usage), using the
+    /// Claude Code sign-in already on this PC. Falls back to the local-log estimate when unavailable.
+    /// </summary>
+    public bool ClaudeAccountLimits { get; set; } = true;
     public int AlertAtPercent { get; set; } = 85;
     /// <summary>Show a usage chip ("Claude 42%") on the closed notch.</summary>
     public bool ShowInNotch { get; set; } = true;

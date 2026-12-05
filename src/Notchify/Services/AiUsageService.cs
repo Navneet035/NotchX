@@ -112,6 +112,7 @@ public sealed class AiUsageService
             try { ReadClaude(Providers[0]); } catch (Exception ex) { Providers[0].Status = ex.Message; }
             try { ReadCodex(Providers[1]); } catch (Exception ex) { Providers[1].Status = ex.Message; }
         });
+        try { await ReadClaudeAccountAsync(Providers[0]); } catch (Exception ex) { Log.Info("claude limits: " + ex.Message); }
         try { await ReadCopilotAsync(Providers[2]); } catch (Exception ex) { Providers[2].Status = ex.Message; }
         var cursor = Providers[3];
         cursor.Available = false;
@@ -156,7 +157,9 @@ public sealed class AiUsageService
     private static void ReadClaude(ProviderUsage p)
     {
         var dir = ClaudeDir();
-        if (!Directory.Exists(dir)) { p.Available = false; p.Status = "No Claude Code logs found"; return; }
+        p.WeeklyUsed = null;
+        p.WeeklyLabel = "";
+        if (!Directory.Exists(dir)) { p.Available = false; p.WindowUsed = null; p.Status = "No Claude Code logs found"; return; }
         p.Available = true;
 
         var since = DateTime.Now.Date.AddDays(-6);
@@ -197,6 +200,94 @@ public sealed class AiUsageService
             p.WindowResets = "";
         }
         p.Status = "From local Claude Code logs";
+    }
+
+    // ---------- Claude plan limits (account) ----------
+
+    private sealed record ClaudeLimits(double? Session, DateTime? SessionResets, double? Weekly, DateTime? WeeklyResets, DateTime FetchedAt);
+    private ClaudeLimits? _claudeLimits;
+    private DateTime _claudeLimitsTried = DateTime.MinValue;
+
+    private static string ClaudeConfigRoot()
+    {
+        var env = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        return string.IsNullOrEmpty(env) ? Path.Combine(Paths.UserProfile, ".claude") : env;
+    }
+
+    /// <summary>
+    /// The real plan limits, as Claude Code's /usage shows them, from Anthropic's usage endpoint with the
+    /// Claude Code sign-in already stored on this PC. The token is only sent to api.anthropic.com, read fresh
+    /// each time and never stored by NotchX. An expired token is left alone (Claude Code renews it itself).
+    /// </summary>
+    private async Task ReadClaudeAccountAsync(ProviderUsage p)
+    {
+        if (!SettingsStore.Current.AiUsage.ClaudeAccountLimits) { _claudeLimits = null; return; }
+
+        // At most one request a minute (the tab's refresh button can be clicked repeatedly).
+        if (DateTime.Now - _claudeLimitsTried >= TimeSpan.FromMinutes(1))
+        {
+            _claudeLimitsTried = DateTime.Now;
+            var fetched = await FetchClaudeLimitsAsync();
+            if (fetched != null) _claudeLimits = fetched;
+        }
+        // Keep showing the last good answer for a while if a request fails (offline, rate limited).
+        if (_claudeLimits is not { } l || DateTime.Now - l.FetchedAt > TimeSpan.FromMinutes(15)) return;
+
+        p.Available = true;
+        if (l.Session is { } s)
+        {
+            p.WindowUsed = s;
+            p.WindowLabel = $"5-hour session · {s * 100:0}% used";
+            p.WindowResets = l.SessionResets is { } sr ? ResetText(sr) : "";
+        }
+        if (l.Weekly is { } w)
+        {
+            p.WeeklyUsed = w;
+            p.WeeklyLabel = $"Weekly · {w * 100:0}% used" + (l.WeeklyResets is { } wr ? " · " + ResetText(wr) : "");
+        }
+        p.Status = $"Plan limits from your Claude account · {l.FetchedAt:t}";
+
+        static string ResetText(DateTime at)
+        {
+            var left = at - DateTime.Now;
+            return left.TotalSeconds <= 0 ? "Reset" : left.TotalHours >= 24 ? $"Resets {at:ddd t}" : $"Resets in {(int)left.TotalHours}h {left.Minutes}m";
+        }
+    }
+
+    private static async Task<ClaudeLimits?> FetchClaudeLimitsAsync()
+    {
+        var file = Path.Combine(ClaudeConfigRoot(), ".credentials.json");
+        if (!File.Exists(file)) return null;
+        string? token;
+        using (var creds = JsonDocument.Parse(await File.ReadAllTextAsync(file)))
+        {
+            if (!creds.RootElement.TryGetProperty("claudeAiOauth", out var oauth)) return null;
+            token = oauth.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
+            if (oauth.TryGetProperty("expiresAt", out var exp) && exp.ValueKind == JsonValueKind.Number &&
+                DateTimeOffset.FromUnixTimeMilliseconds(exp.GetInt64()) <= DateTimeOffset.UtcNow) return null;
+        }
+        if (string.IsNullOrEmpty(token)) return null;
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        req.Headers.Add("anthropic-beta", "oauth-2025-04-20");
+        req.Headers.Accept.ParseAdd("application/json");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var res = await Http.Client.SendAsync(req, cts.Token);
+        if (!res.IsSuccessStatusCode) { Log.Info($"claude limits: HTTP {(int)res.StatusCode}"); return null; }
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+        var root = doc.RootElement;
+
+        (double? used, DateTime? resets) Window(string name)
+        {
+            if (!root.TryGetProperty(name, out var w) || w.ValueKind != JsonValueKind.Object) return (null, null);
+            double? used = w.TryGetProperty("utilization", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() / 100 : null;
+            DateTime? resets = w.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String && r.TryGetDateTime(out var d) ? d.ToLocalTime() : null;
+            return (used, resets);
+        }
+        var (session, sessionResets) = Window("five_hour");
+        var (weekly, weeklyResets) = Window("seven_day");
+        return session == null && weekly == null ? null : new ClaudeLimits(session, sessionResets, weekly, weeklyResets, DateTime.Now);
     }
 
     private static IEnumerable<UsageRow> ParseClaudeFile(string file, long offset, HashSet<string>? seen)

@@ -406,7 +406,16 @@ public sealed class ForegroundTracker
     private readonly Native.WinEventProc _proc;
     private IntPtr _ownWindow;
 
-    public ForegroundTracker() => _proc = OnEvent;
+    // A window can enter or leave fullscreen without the foreground changing (F11, a video's fullscreen button),
+    // and the foreground hook never fires for that. Re-check the current foreground window now and then, so the
+    // notch always comes back once fullscreen ends.
+    private readonly System.Windows.Threading.DispatcherTimer _recheck = new() { Interval = TimeSpan.FromMilliseconds(750) };
+
+    public ForegroundTracker()
+    {
+        _proc = OnEvent;
+        _recheck.Tick += (_, _) => Recheck();
+    }
 
     public IntPtr LastExternal { get; private set; }
     public event Action<bool>? FullscreenChanged;
@@ -417,7 +426,11 @@ public sealed class ForegroundTracker
         _ownWindow = ownWindow;
         _hook = Native.SetWinEventHook(0x0003 /* EVENT_SYSTEM_FOREGROUND */, 0x0003, IntPtr.Zero, _proc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
         OnEvent(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
+        _recheck.Start();
     }
+
+    /// <summary>Re-evaluate now (e.g. after the display or the hide-in-fullscreen setting changed).</summary>
+    public void Recheck() => OnEvent(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
 
     private void OnEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
@@ -425,20 +438,28 @@ public sealed class ForegroundTracker
         Native.GetWindowThreadProcessId(hwnd, out var pid);
         if (pid == Environment.ProcessId) return;
         LastExternal = hwnd;
-        var fs = IsFullscreen(hwnd);
-        if (fs != FullscreenActive)
-        {
-            FullscreenActive = fs;
-            FullscreenChanged?.Invoke(fs);
-        }
+        SetFullscreen(IsFullscreen(hwnd));
     }
 
-    private static bool IsFullscreen(IntPtr hwnd)
+    private void SetFullscreen(bool fs)
     {
+        if (fs == FullscreenActive) return;
+        FullscreenActive = fs;
+        FullscreenChanged?.Invoke(fs);
+    }
+
+    private bool IsFullscreen(IntPtr hwnd)
+    {
+        if (!Native.IsWindowVisible(hwnd) || Native.IsIconic(hwnd)) return false;
+        // Cloaked windows (other virtual desktops, suspended UWP apps) aren't on screen.
+        if (Native.DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0 && cloaked != 0) return false;
         var cls = Native.GetClassName(hwnd);
-        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Windows.UI.Core.CoreWindow") return false;
+        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow"
+            or "XamlExplorerHostIslandWindow" or "TopLevelWindowForOverflowXamlIsland") return false;
         if (!Native.GetWindowRect(hwnd, out var r)) return false;
         var mon = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
+        // Only a fullscreen app on the notch's own display should hide it.
+        if (_ownWindow != IntPtr.Zero && mon != Native.MonitorFromWindow(_ownWindow, Native.MONITOR_DEFAULTTONEAREST)) return false;
         var mi = Native.MONITORINFO.Create();
         if (!Native.GetMonitorInfo(mon, ref mi)) return false;
         return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top &&
@@ -447,6 +468,7 @@ public sealed class ForegroundTracker
 
     public void Stop()
     {
+        _recheck.Stop();
         if (_hook != IntPtr.Zero) Native.UnhookWinEvent(_hook);
     }
 }

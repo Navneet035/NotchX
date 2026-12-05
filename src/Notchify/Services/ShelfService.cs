@@ -79,6 +79,110 @@ public sealed class ShelfService
         Save();
     }
 
+    // ---------- Drops from browsers and other apps ----------
+    // Browsers don't hand over a real file when you drag an image: they offer a "virtual file"
+    // (FileGroupDescriptorW + FileContents), a bitmap, and/or the image's URL. Anything that isn't already a file
+    // is written to NotchX's own shelf folder, and deleted again when it is removed from the shelf, so it never
+    // piles up in Downloads.
+
+    /// <summary>True when the drag carries something the shelf can take (files, a picture, an image link).</summary>
+    public static bool CanAccept(System.Windows.IDataObject data) =>
+        data.GetDataPresent(System.Windows.DataFormats.FileDrop) || data.GetDataPresent("FileGroupDescriptorW") ||
+        data.GetDataPresent(System.Windows.DataFormats.Bitmap) || data.GetDataPresent("UniformResourceLocatorW") ||
+        data.GetDataPresent("text/x-moz-url") || data.GetDataPresent(System.Windows.DataFormats.Html);
+
+    /// <summary>Put whatever was dropped on the shelf. Returns false when nothing usable was found.</summary>
+    public async Task<bool> AddFromDropAsync(System.Windows.IDataObject data)
+    {
+        try
+        {
+            if (data.GetData(System.Windows.DataFormats.FileDrop) is string[] { Length: > 0 } files) { Add(files); return true; }
+            if (SaveVirtualFiles(data) is { Count: > 0 } saved) { Add(saved); return true; }
+            // The drag data is only valid during the drop itself: read everything before the first await.
+            var url = ImageUrl(data);
+            var bmp = data.GetData(System.Windows.DataFormats.Bitmap) as BitmapSource;
+            bmp?.Freeze();
+            // Prefer the original file from the web (full quality, real format) over the rendered bitmap.
+            if (url != null && await DownloadAsync(url) is { } downloaded) { Add(new[] { downloaded }); return true; }
+            if (bmp != null)
+            {
+                var path = Unique(System.IO.Path.Combine(Paths.Shelf, $"Image {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png"));
+                Directory.CreateDirectory(Paths.Shelf);
+                ClipboardService.SavePng(bmp, path);
+                Add(new[] { path });
+                return true;
+            }
+        }
+        catch (Exception ex) { Log.Error("shelf drop", ex); }
+        return false;
+    }
+
+    private static List<string> SaveVirtualFiles(System.Windows.IDataObject data)
+    {
+        var result = new List<string>();
+        if (data.GetData("FileGroupDescriptorW") is not MemoryStream desc) return result;
+        var bytes = desc.ToArray();
+        if (bytes.Length < 4) return result;
+        // FILEGROUPDESCRIPTORW: a count, then FILEDESCRIPTORW records of 592 bytes with the name at offset 72.
+        var count = BitConverter.ToInt32(bytes, 0);
+        // WPF's IDataObject only exposes the first FileContents stream.
+        if (count < 1 || bytes.Length < 4 + 592) return result;
+        var name = System.Text.Encoding.Unicode.GetString(bytes, 4 + 72, 520).Split('\0')[0];
+        name = SafeName(string.IsNullOrWhiteSpace(name) ? $"Dropped {DateTime.Now:yyyy-MM-dd HH.mm.ss}" : name);
+        if (data.GetData("FileContents") is not MemoryStream content || content.Length == 0) return result;
+        Directory.CreateDirectory(Paths.Shelf);
+        var path = Unique(System.IO.Path.Combine(Paths.Shelf, name));
+        using (var fs = File.Create(path)) content.WriteTo(fs);
+        result.Add(path);
+        return result;
+    }
+
+    private static string? ImageUrl(System.Windows.IDataObject data)
+    {
+        string? Text(string format) => data.GetData(format) switch
+        {
+            string s => s,
+            MemoryStream ms => System.Text.Encoding.Unicode.GetString(ms.ToArray()),
+            _ => null,
+        };
+        // An <img src> in the dragged HTML is the image itself; the URL format may be the page link around it.
+        if (Text(System.Windows.DataFormats.Html) is { } html &&
+            System.Text.RegularExpressions.Regex.Match(html, "<img[^>]+src=\"(https?://[^\"]+)\"", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m)
+            return System.Net.WebUtility.HtmlDecode(m.Groups[1].Value);
+        var url = (Text("UniformResourceLocatorW") ?? Text("text/x-moz-url"))?.Split('\0', '\n')[0].Trim();
+        return url != null && Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https") ? url : null;
+    }
+
+    private static async Task<string?> DownloadAsync(string url)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var res = await Http.Client.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            if (!res.IsSuccessStatusCode) return null;
+            var type = res.Content.Headers.ContentType?.MediaType ?? "";
+            if (!type.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return null; // a web page, not a picture
+            var ext = type.ToLowerInvariant() switch
+            {
+                "image/jpeg" => ".jpg", "image/png" => ".png", "image/gif" => ".gif", "image/webp" => ".webp",
+                "image/bmp" => ".bmp", "image/svg+xml" => ".svg", "image/avif" => ".avif", _ => ".img",
+            };
+            var name = System.IO.Path.GetFileNameWithoutExtension(Uri.UnescapeDataString(new Uri(url).AbsolutePath));
+            name = SafeName(string.IsNullOrWhiteSpace(name) ? $"Image {DateTime.Now:yyyy-MM-dd HH.mm.ss}" : name);
+            Directory.CreateDirectory(Paths.Shelf);
+            var path = Unique(System.IO.Path.Combine(Paths.Shelf, name + ext));
+            await using (var fs = File.Create(path)) await res.Content.CopyToAsync(fs, cts.Token);
+            return path;
+        }
+        catch (Exception ex) { Log.Info("shelf download: " + ex.Message); return null; }
+    }
+
+    private static string SafeName(string name)
+    {
+        foreach (var c in System.IO.Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        return name.Length > 120 ? name[..120] : name;
+    }
+
     public void SetIcon(ShelfItem item, string? icon)
     {
         Ui.ForgetIcon(item.CustomIcon);
