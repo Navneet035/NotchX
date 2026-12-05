@@ -43,7 +43,9 @@ public partial class NotchWindow : Window, INotchShell
     public NotchWindow()
     {
         InitializeComponent();
-        ActivityStrip.ItemsSource = Notch.Hub.Activities;
+        // One thing at a time: the closed notch shows only the most important activity (music, a download, a timer…);
+        // the rest wait their turn instead of crowding the pill.
+        ActivityStrip.ItemsSource = _shownActivity;
 
         _hoverTimer.Tick += (_, _) => { _hoverTimer.Stop(); OnHoverDwell(); };
         _collapseTimer.Tick += (_, _) => { _collapseTimer.Stop(); TryAutoCollapse(); };
@@ -78,6 +80,7 @@ public partial class NotchWindow : Window, INotchShell
 
         Notch.Hub.PropertyChanged += Hub_PropertyChanged;
         Notch.Hub.Activities.CollectionChanged += Activities_CollectionChanged;
+        QueueSyncShown();
         Notch.Modules.Changed += () => { RebuildTabs(); };
         Notch.Battery.PropertyChanged += (_, _) => UpdateHeader();
         Notch.KeepAwake.PropertyChanged += (_, _) => CaffeineToggle.IsChecked = Notch.KeepAwake.IsActive;
@@ -784,12 +787,32 @@ public partial class NotchWindow : Window, INotchShell
         else if (_state == NotchState.Island) GoCollapsed(animate: true);
     }
 
+    private readonly System.Collections.ObjectModel.ObservableCollection<LiveActivity> _shownActivity = new();
+    private bool _syncQueued;
+
+    private void QueueSyncShown()
+    {
+        if (_syncQueued) return;
+        _syncQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _syncQueued = false;
+            var top = Notch.Hub.Activities.OrderByDescending(a => a.Priority).FirstOrDefault();
+            if (_shownActivity.Count == 1 && _shownActivity[0] == top) return;
+            _shownActivity.Clear();
+            if (top != null) _shownActivity.Add(top);
+            if (_state == NotchState.Collapsed) RefreshSize(animate: true);
+        }, DispatcherPriority.Background);
+    }
+
     private void Activities_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        QueueSyncShown();
         if (e.NewItems != null)
             foreach (LiveActivity a in e.NewItems)
                 a.PropertyChanged += (_, pe) =>
                 {
+                    if (pe.PropertyName == nameof(LiveActivity.Priority)) QueueSyncShown();
                     if (pe.PropertyName is nameof(LiveActivity.Text) or nameof(LiveActivity.HasImage) or nameof(LiveActivity.HasProgress))
                         NotifyActivityLayoutChanged();
                 };

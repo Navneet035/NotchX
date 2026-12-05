@@ -19,7 +19,7 @@ public sealed class IdleClockService
     {
         _timer.Tick += (_, _) => Update();
         Notch.Hub.Activities.CollectionChanged += OnActivities;
-        SettingsStore.Changed += () => Ui.Post(Update);
+        SettingsStore.Changed += Later;
         Update();
     }
 
@@ -28,8 +28,11 @@ public sealed class IdleClockService
         // Only react to other activities coming and going, never to our own.
         if (e.NewItems?.Cast<LiveActivity>().All(a => a.Id == ActivityId) == true && e.OldItems == null) return;
         if (e.OldItems?.Cast<LiveActivity>().All(a => a.Id == ActivityId) == true && e.NewItems == null) return;
-        Ui.Post(Update);
+        Later();
     }
+
+    // Always queued: changing the activity list from inside its own change event throws.
+    private void Later() => Ui.Dispatcher.BeginInvoke(Update, DispatcherPriority.Background);
 
     private void Update()
     {

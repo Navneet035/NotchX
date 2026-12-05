@@ -137,7 +137,7 @@ public sealed class DownloadProgressService
         if (info?.Source is { } src) details.Add($"From {src}" + (string.IsNullOrEmpty(info.Browser) ? "" : $" · {info.Browser}"));
         Notch.Hub.Upsert(ActivityId, a =>
         {
-            a.Glyph = Glyphs.Download;
+            a.Glyph = ""; // the pill draws its own ring and arrow
             a.Text = "";
             a.Progress = null; // the pill draws its own bar
             a.Detail = string.Join(Environment.NewLine, details);
@@ -145,7 +145,10 @@ public sealed class DownloadProgressService
             a.Priority = 30;
             a.ExpiresAt = now.AddSeconds(30);
             a.CompactContent = _pill ??= new DownloadPill();
-            _pill.Update(name, progress, stalled ? (unconfirmed ? "Save as…" : "Paused") : ShortStatus(progress, _speed, total - received), a.Accent);
+            // One short line: "45%", or the size so far when the full size isn't known yet. Speed and time left are on hover.
+            var line = stalled ? (unconfirmed ? "Choose where to save" : "Paused")
+                : progress is { } pc ? $"{pc * 100:0}%" : Ui.FormatBytes(received);
+            _pill.Update(name, progress, line, a.Accent);
         });
     }
 
@@ -181,66 +184,48 @@ public sealed class DownloadProgressService
     }
 }
 
-/// <summary>Closed-notch download view: file name, a slim animated progress bar, and percent with time left.</summary>
+/// <summary>
+/// Closed-notch download view, Play Store style: a ring that fills clockwise around a download arrow, then the file
+/// name and one short line (percent, or the size so far). No moving bars.
+/// </summary>
 internal sealed class DownloadPill : System.Windows.Controls.StackPanel
 {
+    private readonly Controls.Ring _ring = new() { Width = 20, Height = 20, Thickness = 2.2, VerticalAlignment = System.Windows.VerticalAlignment.Center };
+    private readonly System.Windows.Controls.TextBlock _arrow = Views.ViewKit.Icon(Glyphs.Download, 9, System.Windows.Media.Brushes.White);
     private readonly System.Windows.Controls.TextBlock _name = new()
     {
         FontSize = 12, FontWeight = System.Windows.FontWeights.SemiBold, Foreground = System.Windows.Media.Brushes.White,
-        MaxWidth = 130, TextTrimming = System.Windows.TextTrimming.CharacterEllipsis, VerticalAlignment = System.Windows.VerticalAlignment.Center,
+        MaxWidth = 150, TextTrimming = System.Windows.TextTrimming.CharacterEllipsis, VerticalAlignment = System.Windows.VerticalAlignment.Center,
+        Margin = new System.Windows.Thickness(8, 0, 0, 0),
     };
-    private readonly System.Windows.Controls.Border _track = new()
+    private readonly System.Windows.Controls.TextBlock _line = new()
     {
-        Width = 64, Height = 4, CornerRadius = new System.Windows.CornerRadius(2), Margin = new System.Windows.Thickness(10, 0, 0, 0),
-        VerticalAlignment = System.Windows.VerticalAlignment.Center, ClipToBounds = true,
-        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)),
+        FontSize = 12, FontWeight = System.Windows.FontWeights.SemiBold, Margin = new System.Windows.Thickness(8, 0, 0, 0),
+        VerticalAlignment = System.Windows.VerticalAlignment.Center, TextTrimming = System.Windows.TextTrimming.CharacterEllipsis, MaxWidth = 140,
     };
-    private readonly System.Windows.Controls.Border _fill = new()
-    {
-        Height = 4, CornerRadius = new System.Windows.CornerRadius(2), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = 0,
-    };
-    private readonly System.Windows.Controls.TextBlock _status = new()
-    {
-        FontSize = 11, Margin = new System.Windows.Thickness(8, 0, 0, 0), VerticalAlignment = System.Windows.VerticalAlignment.Center,
-        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF)),
-        MinWidth = 104, MaxWidth = 150, TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
-    };
-    private bool? _indeterminate;
 
     public DownloadPill()
     {
         Orientation = System.Windows.Controls.Orientation.Horizontal;
         VerticalAlignment = System.Windows.VerticalAlignment.Center;
-        _track.Child = _fill;
+        _arrow.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+        _arrow.VerticalAlignment = System.Windows.VerticalAlignment.Center;
+        Children.Add(new System.Windows.Controls.Grid { Width = 20, Height = 20, VerticalAlignment = System.Windows.VerticalAlignment.Center, Children = { _ring, _arrow } });
         Children.Add(_name);
-        Children.Add(_track);
-        Children.Add(_status);
+        Children.Add(_line);
     }
 
-    public void Update(string name, double? progress, string status, System.Windows.Media.Brush accent)
+    public void Update(string name, double? progress, string line, System.Windows.Media.Brush accent)
     {
         _name.Text = name;
-        _status.Text = status;
-        _status.Visibility = string.IsNullOrEmpty(status) ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-        _fill.Background = accent;
-        var animate = SettingsStore.Current.Appearance.AnimationsEnabled;
-        if (progress is { } p)
-        {
-            if (_indeterminate != false) { _fill.BeginAnimation(MarginProperty, null); _fill.Margin = new System.Windows.Thickness(0); _indeterminate = false; }
-            var w = _track.Width * p;
-            if (animate) _fill.BeginAnimation(WidthProperty, new System.Windows.Media.Animation.DoubleAnimation(w, TimeSpan.FromMilliseconds(900)));
-            else _fill.Width = w;
-        }
-        else if (_indeterminate != true)
-        {
-            // Size unknown yet: a short segment sweeps across the track.
-            _indeterminate = true;
-            _fill.BeginAnimation(WidthProperty, null);
-            _fill.Width = 22;
-            if (animate)
-                _fill.BeginAnimation(MarginProperty, new System.Windows.Media.Animation.ThicknessAnimation(
-                    new System.Windows.Thickness(-22, 0, 0, 0), new System.Windows.Thickness(_track.Width, 0, 0, 0), TimeSpan.FromSeconds(1.2))
-                { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
-        }
+        _line.Text = line;
+        _line.Foreground = accent;
+        _ring.Stroke = accent;
+        var target = progress ?? 0;
+        if (Math.Abs(_ring.Value - target) < 0.001) return;
+        if (SettingsStore.Current.Appearance.AnimationsEnabled && target > _ring.Value)
+            _ring.BeginAnimation(Controls.Ring.ValueProperty, new System.Windows.Media.Animation.DoubleAnimation(target, TimeSpan.FromMilliseconds(800))
+            { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        else { _ring.BeginAnimation(Controls.Ring.ValueProperty, null); _ring.Value = target; }
     }
 }

@@ -29,6 +29,7 @@ public sealed class ProviderUsage : ObservableObject
     public List<double> Daily { get; set; } = new();
     /// <summary>When the current window resets (for the chip countdown).</summary>
     public DateTime? WindowResetsAt { get; set; }
+    public DateTime? WeeklyResetsAt { get; set; }
     /// <summary>Session-window % samples over the last day, oldest first (for the history graph).</summary>
     public List<double> History { get; set; } = new();
 
@@ -52,7 +53,10 @@ public sealed class ProviderUsage : ObservableObject
 /// </summary>
 public sealed class AiUsageService
 {
-    private readonly Dictionary<string, int> _alerted = new();
+    // Which warnings were already shown, per limit period ("claude@2026120614" → level). Saved, so restarting
+    // NotchX doesn't repeat a warning you've already seen for the same 5-hour or weekly period.
+    private Dictionary<string, int>? _alertedStore;
+    private Dictionary<string, int> _alerted => _alertedStore ??= JsonStore.Load<Dictionary<string, int>>("ai-alerts");
 
     public List<ProviderUsage> Providers { get; } = new()
     {
@@ -151,28 +155,40 @@ public sealed class AiUsageService
     private void Alert()
     {
         var threshold = SettingsStore.Current.AiUsage.AlertAtPercent / 100.0;
+        // The very first time (no saved state yet) just remember where things stand: warnings you've already
+        // seen from an earlier version aren't repeated.
+        var quiet = !File.Exists(Path.Combine(Paths.Data, "ai-alerts.json")) && Providers.Any(p => p.WeeklyUsed.HasValue);
         foreach (var p in Providers.Where(p => p.WindowUsed.HasValue))
         {
             var used = p.WindowUsed!.Value;
             var bucket = used >= 1 ? 2 : used >= threshold ? 1 : 0;
-            _alerted.TryGetValue(p.Id, out var prev);
-            if (bucket > prev)
+            var periodKey = p.Id + "@" + (p.WindowResetsAt?.ToString("yyyyMMddHH") ?? "");
+            _alerted.TryGetValue(periodKey, out var prev);
+            if (bucket > prev && !quiet)
                 Ui.Post(() => Notch.Hub.Notify(Glyphs.Warning, $"{p.Name}: {used:P0} of window used",
                     p.WindowResets, used >= 1 ? Ui.Red : Ui.Orange, IslandPriority.High, 6, "ai-alert-" + p.Id, "ai"));
-            _alerted[p.Id] = bucket;
+            if (bucket > prev) { _alerted[periodKey] = bucket; SaveAlerts(); }
         }
         // The weekly limit is the one that really hurts: warn as it gets close, once per level.
         foreach (var p in Providers.Where(p => p.WeeklyUsed.HasValue))
         {
             var used = p.WeeklyUsed!.Value;
             var bucket = used >= 1 ? 3 : used >= 0.9 ? 2 : used >= threshold ? 1 : 0;
-            var key = p.Id + "-week";
+            var key = p.Id + "-week@" + (p.WeeklyResetsAt?.ToString("yyyyMMdd") ?? "");
             _alerted.TryGetValue(key, out var prev);
-            if (bucket > prev)
+            if (bucket > prev && !quiet)
                 Ui.Post(() => Notch.Hub.Notify(Glyphs.Warning, $"{p.Name}: {used:P0} of weekly limit used",
                     p.WeeklyLabel, used >= 0.9 ? Ui.Red : Ui.Orange, IslandPriority.High, 8, "ai-alert-" + key, "ai"));
-            _alerted[key] = bucket;
+            if (bucket > prev) { _alerted[key] = bucket; SaveAlerts(); }
         }
+        if (quiet) SaveAlerts();
+    }
+
+    private void SaveAlerts()
+    {
+        // Keep the file small: only the latest few periods matter.
+        foreach (var old in _alerted.Keys.OrderByDescending(k => k).Skip(20).ToList()) _alerted.Remove(old);
+        JsonStore.Save("ai-alerts", _alerted);
     }
 
     // ---------- Claude Code ----------
@@ -284,6 +300,7 @@ public sealed class AiUsageService
         {
             p.WeeklyUsed = w;
             p.WeeklyLabel = $"Weekly · {w * 100:0}% used" + (l.WeeklyResets is { } wr ? " · " + ResetText(wr) : "");
+            p.WeeklyResetsAt = l.WeeklyResets;
         }
         p.Status = $"Plan limits from your Claude account · {l.FetchedAt:t}";
 
