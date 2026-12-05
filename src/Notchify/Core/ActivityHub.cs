@@ -114,6 +114,7 @@ public sealed class ActivityHub : ObservableObject
         get => _hold;
         set
         {
+            if (_hold == value) return;
             _hold = value;
             if (value) _islandTimer.Stop();
             else if (_current is { Sticky: false }) RestartTimer(_current);

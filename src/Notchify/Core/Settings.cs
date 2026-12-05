@@ -379,6 +379,8 @@ public sealed class AiUsageSettings
     public int AlertAtPercent { get; set; } = 85;
     /// <summary>Show a usage chip ("Claude 42%") on the closed notch.</summary>
     public bool ShowInNotch { get; set; } = true;
+    /// <summary>Keep the closed notch clean: show the chip only once a session or weekly limit reaches the alert level.</summary>
+    public bool NotchOnlyNearLimit { get; set; } = true;
     /// <summary>Which apps get a chip on the closed notch: any of claude, codex, copilot.</summary>
     public List<string> NotchProviders { get; set; } = new() { "claude" };
     /// <summary>GitHub token for Copilot quota, encrypted with Windows DPAPI.</summary>

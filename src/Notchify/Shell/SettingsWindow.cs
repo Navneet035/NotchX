@@ -1061,7 +1061,9 @@ public sealed class SettingsWindow : Window
                 hint: "Used for the progress ring and alerts. 0 = don't track."),
             Slide("Alert when a window reaches", 50, 100, () => ai.AlertAtPercent, v => ai.AlertAtPercent = (int)v, "0'%'"),
             Header("Closed notch", "A small chip like “Claude 42%” — green, orange at the alert level, red at the limit. Hover it for reset times; click to open AI Usage."),
-            Toggle("Show usage in the closed notch", () => ai.ShowInNotch, v => ai.ShowInNotch = v),
+            Toggle("Show usage in the closed notch", () => ai.ShowInNotch, v => { ai.ShowInNotch = v; Notch.AiUsage.UpdateNotchChips(); }),
+            Toggle("Only when close to a limit", () => ai.NotchOnlyNearLimit, v => { ai.NotchOnlyNearLimit = v; Notch.AiUsage.UpdateNotchChips(); },
+                tip: "Hidden until the 5-hour or weekly use reaches the alert level below. The AI tab always has the full numbers."),
             Toggle("Show time until the session resets on the chip", () => ai.ShowResetCountdown, v => { ai.ShowResetCountdown = v; Notch.AiUsage.UpdateNotchChips(); }),
             Indented(Page(Notch.AiUsage.ChipProviders.Select(p => Toggle(p.Name, () => ai.NotchProviders.Contains(p.Id), v =>
             {

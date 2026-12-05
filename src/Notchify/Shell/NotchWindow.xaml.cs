@@ -204,6 +204,8 @@ public partial class NotchWindow : Window, INotchShell
     private void EnsureTopmost()
     {
         if (_hwnd == IntPtr.Zero) return;
+        // Watchdog for islands: never let one be held once the cursor has gone.
+        if (Notch.Hub.HoldCurrent && !CursorOverPill() && !_dragging) Notch.Hub.HoldCurrent = false;
         if (!Native.IsWindowVisible(_hwnd) || Native.IsIconic(_hwnd))
         {
             Native.ShowWindow(_hwnd, 4 /* SW_SHOWNOACTIVATE */);
@@ -526,6 +528,8 @@ public partial class NotchWindow : Window, INotchShell
     {
         if (_state == NotchState.Expanded) return; // the open panel wins; island waits its turn
         _state = NotchState.Island;
+        // A new island only stays put while the cursor is actually on it.
+        Notch.Hub.HoldCurrent = CursorOverPill();
         _idleTimer.Stop();
         Unfade();
         PillHost.Visibility = Visibility.Visible;
@@ -870,7 +874,9 @@ public partial class NotchWindow : Window, INotchShell
     {
         _hoverTimer.Stop();
         if (_state == NotchState.Collapsed) ScheduleIdleFade();
-        if (_state == NotchState.Island) Notch.Hub.HoldCurrent = false;
+        // Always release: the island may already be gone (an action was clicked), and a hold left behind
+        // would stop every later island (downloads, Caps Lock…) from ever timing out.
+        Notch.Hub.HoldCurrent = false;
         if (_peeking) { _peeking = false; Notch.Hub.DismissByKey("peek"); }
         var b = SettingsStore.Current.Behavior;
         if (_state == NotchState.Expanded && b.AutoCollapse && PinToggle.IsChecked != true && !_dragging)

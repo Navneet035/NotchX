@@ -76,7 +76,8 @@ public sealed class AiUsageService
         foreach (var p in Providers)
         {
             var id = "ai-usage-" + p.Id;
-            if (!s.ShowInNotch || !s.NotchProviders.Contains(p.Id) || !p.Available)
+            var near = Math.Max(p.WindowUsed ?? 0, p.WeeklyUsed ?? 0) >= threshold;
+            if (!s.ShowInNotch || !s.NotchProviders.Contains(p.Id) || !p.Available || (s.NotchOnlyNearLimit && !near))
             {
                 Notch.Hub.Remove(id);
                 continue;
@@ -86,7 +87,14 @@ public sealed class AiUsageService
                 a.Glyph = p.Glyph;
                 a.OpenTab = "ai";
                 a.Priority = 5; // below music, timers and running agents
-                if (p.WindowUsed is { } used)
+                if (p.WeeklyUsed is { } wk && wk >= threshold && wk > (p.WindowUsed ?? 0))
+                {
+                    // The weekly limit is the one that's close: say so.
+                    a.Text = $"{p.ShortName} week {wk * 100:0}%";
+                    a.Progress = Math.Min(1, wk);
+                    a.Accent = wk >= 1 ? Ui.Red : Ui.Orange;
+                }
+                else if (p.WindowUsed is { } used)
                 {
                     a.Text = $"{p.ShortName} {used * 100:0}%" + Countdown(p.WindowResetsAt);
                     a.Progress = Math.Min(1, used);
