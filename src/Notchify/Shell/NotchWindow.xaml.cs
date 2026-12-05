@@ -50,6 +50,12 @@ public partial class NotchWindow : Window, INotchShell
         _leaveWatch.Tick += LeaveWatch_Tick;
         _clockTimer.Tick += (_, _) => UpdateHeader();
         _topmostTimer.Tick += (_, _) => EnsureTopmost();
+        _idleTimer.Tick += IdleTimer_Tick;
+        Notch.Media.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(Services.MediaService.ArtColor) or nameof(Services.MediaService.IsPlaying) or "" or null)
+                Dispatcher.BeginInvoke(UpdateArtGlow);
+        };
 
         Pill.MouseEnter += Pill_MouseEnter;
         Pill.MouseLeave += Pill_MouseLeave;
@@ -217,6 +223,7 @@ public partial class NotchWindow : Window, INotchShell
         }
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         _glass.KeepBelow(_hwnd);
+        EnsureIdleFade();
     }
 
     private bool _recoverPending;
@@ -298,6 +305,8 @@ public partial class NotchWindow : Window, INotchShell
         UpdateFill();
         // The display or the hide-in-fullscreen option may have changed: re-decide visibility now.
         if (_hwnd != IntPtr.Zero) { Notch.Foreground.Recheck(); OnFullscreenChanged(Notch.Foreground.FullscreenActive); }
+        UpdateArtGlow();
+        ScheduleIdleFade();
     }
 
     private string? _tabLabels;
@@ -382,6 +391,8 @@ public partial class NotchWindow : Window, INotchShell
         if (_state == NotchState.Expanded) return;
         _peeking = false;
         _state = NotchState.Expanded;
+        _idleTimer.Stop();
+        Unfade();
         PillHost.Visibility = Visibility.Visible;
         _tab = tab ?? DefaultTab();
         ShowTab(_tab, animate: false);
@@ -440,12 +451,83 @@ public partial class NotchWindow : Window, INotchShell
         ShowLayer(CompactLayer);
         RefreshSize(animate);
         if (_hiddenForFullscreen) PillHost.Visibility = Visibility.Hidden;
+        ScheduleIdleFade();
+    }
+
+    // ---------------- Idle fade ----------------
+    // The closed notch fades see-through when nothing is happening and turns solid on hover, when it opens, or when
+    // an island/notification shows. Every path back to the closed state re-arms the fade, and the watchdog re-checks
+    // it, so it can never get stuck solid after switching tabs or apps.
+
+    private readonly DispatcherTimer _idleTimer = new();
+    private bool _faded;
+
+    private void ScheduleIdleFade()
+    {
+        var a = SettingsStore.Current.Appearance;
+        _idleTimer.Stop();
+        if (!a.IdleFade || _state != NotchState.Collapsed) { Unfade(); return; }
+        _idleTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(500, a.IdleDelayMs));
+        _idleTimer.Start();
+    }
+
+    private void IdleTimer_Tick(object? sender, EventArgs e)
+    {
+        _idleTimer.Stop();
+        var a = SettingsStore.Current.Appearance;
+        if (!a.IdleFade || _state != NotchState.Collapsed || _dragging) return;
+        if (CursorOverPill()) { ScheduleIdleFade(); return; } // still being looked at
+        _faded = true;
+        AnimateOpacity(Math.Clamp(a.IdleOpacity, 0.15, 1), 450);
+    }
+
+    /// <summary>Back to solid (hover, open, island). Cheap to call often.</summary>
+    private void Unfade()
+    {
+        if (!_faded && PillHost.Opacity >= 0.999) return;
+        _faded = false;
+        AnimateOpacity(1, 140);
+    }
+
+    private void AnimateOpacity(double to, int ms)
+    {
+        if (!SettingsStore.Current.Appearance.AnimationsEnabled) { PillHost.BeginAnimation(OpacityProperty, null); PillHost.Opacity = to; return; }
+        PillHost.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
+        {
+            EasingFunction = ShrinkEase,
+        }, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    /// <summary>Tint the bottom of the notch with the album's colour while music plays.</summary>
+    private void UpdateArtGlow()
+    {
+        var on = SettingsStore.Current.Huds.AlbumColorGlow && Notch.Media.IsPlaying;
+        if (on)
+        {
+            var c = Notch.Media.ArtColor;
+            ArtGlowTop.Color = Color.FromArgb(0, c.R, c.G, c.B);
+            ArtGlowBottom.Color = Color.FromArgb(110, c.R, c.G, c.B);
+        }
+        var to = on ? 1.0 : 0.0;
+        if (Math.Abs(ArtGlow.Opacity - to) < 0.01 && ArtGlow.HasAnimatedProperties == false) return;
+        ArtGlow.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(500)), HandoffBehavior.SnapshotAndReplace);
+    }
+
+    /// <summary>Watchdog: closed, not hovered, solid and no fade pending → fade it again.</summary>
+    private void EnsureIdleFade()
+    {
+        var a = SettingsStore.Current.Appearance;
+        if (!a.IdleFade) { if (_faded || PillHost.Opacity < 0.999) Unfade(); return; }
+        if (_state == NotchState.Collapsed && !_faded && !_idleTimer.IsEnabled && !CursorOverPill()) ScheduleIdleFade();
+        if (_state != NotchState.Collapsed && (_faded || PillHost.Opacity < 0.999)) Unfade();
     }
 
     private void GoIsland(Island island)
     {
         if (_state == NotchState.Expanded) return; // the open panel wins; island waits its turn
         _state = NotchState.Island;
+        _idleTimer.Stop();
+        Unfade();
         PillHost.Visibility = Visibility.Visible;
         IslandLayer.Content = island.CustomContent ?? (object)island;
         ShowLayer(IslandLayer);
@@ -640,11 +722,12 @@ public partial class NotchWindow : Window, INotchShell
     {
         StopMorphTrace();
         Controls.SpectrumBars.Hold = false;
+        var wasMorphing = _morphing;
+        _morphing = false; // before UpdateClip: it skips the glass shadow cut-out while morphing
         ReleaseExpandedLayer();
         UpdateClip();
         UpdateGlass();
-        if (!_morphing && ShadowHost.Visibility == Visibility.Visible && ShadowHost.Opacity >= 1) return;
-        _morphing = false;
+        if (!wasMorphing && ShadowHost.Visibility == Visibility.Visible && ShadowHost.Opacity >= 1) return;
         ShadowHost.Visibility = Visibility.Visible;
         Fade(ShadowHost, ShadowHost.Opacity, 1, 160, 0);
     }
@@ -707,7 +790,11 @@ public partial class NotchWindow : Window, INotchShell
                         NotifyActivityLayoutChanged();
                 };
         if (_state == NotchState.Collapsed)
+        {
             Dispatcher.BeginInvoke(() => RefreshSize(animate: true), DispatcherPriority.Loaded);
+            // Something new on the notch (music started, a timer, an agent): show it solid for a moment.
+            if (e.NewItems != null) { Unfade(); ScheduleIdleFade(); }
+        }
     }
 
     /// <summary>Activities update their text in place; re-measure the pill now and then.</summary>
@@ -751,6 +838,8 @@ public partial class NotchWindow : Window, INotchShell
     private void Pill_MouseEnter(object sender, MouseEventArgs e)
     {
         _collapseTimer.Stop();
+        _idleTimer.Stop();
+        Unfade();
         if (_state == NotchState.Island) Notch.Hub.HoldCurrent = true;
         var b = SettingsStore.Current.Behavior;
         if ((b.HoverToOpen || b.PeekOnHover) && _state != NotchState.Expanded)
@@ -780,6 +869,7 @@ public partial class NotchWindow : Window, INotchShell
     private void Pill_MouseLeave(object sender, MouseEventArgs e)
     {
         _hoverTimer.Stop();
+        if (_state == NotchState.Collapsed) ScheduleIdleFade();
         if (_state == NotchState.Island) Notch.Hub.HoldCurrent = false;
         if (_peeking) { _peeking = false; Notch.Hub.DismissByKey("peek"); }
         var b = SettingsStore.Current.Behavior;

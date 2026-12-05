@@ -58,6 +58,9 @@
                                 <MenuItem Header="Open" Click="Open_Click" />
                                 <MenuItem Header="Show in folder" Click="Reveal_Click" />
                                 <MenuItem Header="Copy path" Click="CopyPath_Click" />
+                                <MenuItem Header="Share…" Click="Share_Click" />
+                                <MenuItem Header="Copy text in image" Click="CopyText_Click" IsEnabled="{Binding IsImage}" />
+                                <MenuItem Header="Compress image" Click="Compress_Click" IsEnabled="{Binding IsImage}" />
                                 <MenuItem Header="Change icon…" Click="ChangeIcon_Click" />
                                 <MenuItem Header="Reset icon" Click="ResetIcon_Click" IsEnabled="{Binding HasCustomIcon}" />
                                 <MenuItem Header="Remove from shelf" Click="Remove_Click" />

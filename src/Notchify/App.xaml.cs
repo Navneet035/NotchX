@@ -60,6 +60,9 @@ public partial class App : Application
         _ = Notch.Media.StartAsync();
 
         Notch.Modules.StartEnabled();
+        Notch.Updates.Start();
+        Notch.Downloads.Start();
+        Notch.Shelf.AutoClear();
         RegisterHotkeys();
         SetupTray();
         ApplyStartup();

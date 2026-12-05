@@ -27,6 +27,10 @@ public sealed class ProviderUsage : ObservableObject
     public double CostToday { get; set; }
     public double CostWeek { get; set; }
     public List<double> Daily { get; set; } = new();
+    /// <summary>When the current window resets (for the chip countdown).</summary>
+    public DateTime? WindowResetsAt { get; set; }
+    /// <summary>Session-window % samples over the last day, oldest first (for the history graph).</summary>
+    public List<double> History { get; set; } = new();
 
     public string TokensTodayText => Ui.FormatTokens(TokensToday);
     public string TokensWeekText => Ui.FormatTokens(TokensWeek);
@@ -84,7 +88,7 @@ public sealed class AiUsageService
                 a.Priority = 5; // below music, timers and running agents
                 if (p.WindowUsed is { } used)
                 {
-                    a.Text = $"{p.ShortName} {used * 100:0}%";
+                    a.Text = $"{p.ShortName} {used * 100:0}%" + Countdown(p.WindowResetsAt);
                     a.Progress = Math.Min(1, used);
                     a.Accent = used >= 1 ? Ui.Red : used >= threshold ? Ui.Orange : Ui.Green;
                 }
@@ -99,6 +103,15 @@ public sealed class AiUsageService
                     .Where(x => !string.IsNullOrWhiteSpace(x)));
             });
         }
+    }
+
+    /// <summary>" · 2h05" until the window resets; empty when unknown or more than 10 hours away.</summary>
+    private static string Countdown(DateTime? at)
+    {
+        if (at is not { } t || !SettingsStore.Current.AiUsage.ShowResetCountdown) return "";
+        var left = t - DateTime.Now;
+        if (left.TotalSeconds <= 0 || left.TotalHours > 10) return "";
+        return left.TotalHours >= 1 ? $" · {(int)left.TotalHours}h{left.Minutes:00}" : $" · {Math.Max(1, left.Minutes)}m";
     }
 
     public void RemoveNotchChips()
@@ -140,6 +153,18 @@ public sealed class AiUsageService
                     p.WindowResets, used >= 1 ? Ui.Red : Ui.Orange, IslandPriority.High, 6, "ai-alert-" + p.Id, "ai"));
             _alerted[p.Id] = bucket;
         }
+        // The weekly limit is the one that really hurts: warn as it gets close, once per level.
+        foreach (var p in Providers.Where(p => p.WeeklyUsed.HasValue))
+        {
+            var used = p.WeeklyUsed!.Value;
+            var bucket = used >= 1 ? 3 : used >= 0.9 ? 2 : used >= threshold ? 1 : 0;
+            var key = p.Id + "-week";
+            _alerted.TryGetValue(key, out var prev);
+            if (bucket > prev)
+                Ui.Post(() => Notch.Hub.Notify(Glyphs.Warning, $"{p.Name}: {used:P0} of weekly limit used",
+                    p.WeeklyLabel, used >= 0.9 ? Ui.Red : Ui.Orange, IslandPriority.High, 8, "ai-alert-" + key, "ai"));
+            _alerted[key] = bucket;
+        }
     }
 
     // ---------- Claude Code ----------
@@ -160,7 +185,7 @@ public sealed class AiUsageService
     private static void ReadClaude(ProviderUsage p)
     {
         var dir = ClaudeDir();
-        p.WeeklyUsed = null;
+        p.WeeklyUsed = null; p.WindowResetsAt = null;
         p.WeeklyLabel = "";
         p.WindowTokens = null;
         if (!Directory.Exists(dir)) { p.Available = false; p.WindowUsed = null; p.Status = "No Claude Code logs found"; return; }
@@ -244,6 +269,8 @@ public sealed class AiUsageService
             p.WindowUsed = s;
             p.WindowLabel = $"5-hour session · {s * 100:0}% used";
             p.WindowResets = l.SessionResets is { } sr ? ResetText(sr) : "";
+            p.WindowResetsAt = l.SessionResets;
+            RecordHistory(p, s);
         }
         if (l.Weekly is { } w)
         {
@@ -257,6 +284,25 @@ public sealed class AiUsageService
             var left = at - DateTime.Now;
             return left.TotalSeconds <= 0 ? "Reset" : left.TotalHours >= 24 ? $"Resets {at:ddd t}" : $"Resets in {(int)left.TotalHours}h {left.Minutes}m";
         }
+    }
+
+    private sealed record UsageSample(DateTime At, double Session);
+    private List<UsageSample>? _history;
+    private DateTime _historySaved;
+
+    /// <summary>Keep a sample every 10 minutes for 24 hours (data/claude-history.json) and expose it for the graph.</summary>
+    private void RecordHistory(ProviderUsage p, double session)
+    {
+        _history ??= JsonStore.Load<List<UsageSample>>("claude-history");
+        var now = DateTime.Now;
+        if (_history.Count == 0 || now - _history[^1].At >= TimeSpan.FromMinutes(10))
+        {
+            _history.Add(new UsageSample(now, session * 100));
+            _history.RemoveAll(x => now - x.At > TimeSpan.FromHours(24));
+            if (now - _historySaved > TimeSpan.FromMinutes(10)) { JsonStore.Save("claude-history", _history); _historySaved = now; }
+        }
+        else _history[^1] = new UsageSample(_history[^1].At, Math.Max(_history[^1].Session, session * 100));
+        p.History = _history.Select(x => x.Session).ToList();
     }
 
     private static async Task<ClaudeLimits?> FetchClaudeLimitsAsync()

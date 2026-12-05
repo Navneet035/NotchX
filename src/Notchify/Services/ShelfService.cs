@@ -321,6 +321,96 @@ public sealed class ShelfService
         foreach (var i in Items.ToList()) Remove(i);
     }
 
+    /// <summary>Remove items older than Settings › Shelf › auto-clear (0 = keep forever). Runs at start and daily.</summary>
+    public void AutoClear()
+    {
+        _autoClearTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+        _autoClearTimer.Tick -= AutoClearTick;
+        _autoClearTimer.Tick += AutoClearTick;
+        _autoClearTimer.Start();
+        AutoClearTick(null, EventArgs.Empty);
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _autoClearTimer;
+
+    private void AutoClearTick(object? s, EventArgs e)
+    {
+        var days = SettingsStore.Current.Shelf.AutoClearDays;
+        if (days <= 0) return;
+        var cutoff = DateTime.Now.AddDays(-days);
+        var old = Items.Where(i => i.Added < cutoff).ToList();
+        foreach (var i in old) Remove(i);
+        if (old.Count > 0) Log.Info($"shelf: auto-cleared {old.Count} item(s) older than {days} days");
+    }
+
+    /// <summary>Save a smaller JPEG copy of an image onto the shelf (quality and longest side from settings).</summary>
+    public async Task<string?> CompressAsync(ShelfItem item)
+    {
+        var s = SettingsStore.Current.Shelf;
+        var src = item.Path;
+        try
+        {
+            var dest = await Task.Run(() =>
+            {
+                var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bmp.UriSource = new Uri(src);
+                bmp.EndInit();
+                bmp.Freeze();
+                System.Windows.Media.Imaging.BitmapSource frame = bmp;
+                var max = Math.Max(bmp.PixelWidth, bmp.PixelHeight);
+                if (s.CompressMaxSide > 0 && max > s.CompressMaxSide)
+                {
+                    var k = (double)s.CompressMaxSide / max;
+                    frame = new System.Windows.Media.Imaging.TransformedBitmap(bmp, new System.Windows.Media.ScaleTransform(k, k));
+                }
+                var enc = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = Math.Clamp(s.CompressQuality, 30, 100) };
+                // JPEG has no alpha: flatten onto white so transparent PNGs don't turn black.
+                var flat = new System.Windows.Media.Imaging.FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Bgr24, null, 0);
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(flat));
+                var path = System.IO.Path.Combine(Paths.Shelf, System.IO.Path.GetFileNameWithoutExtension(src) + " (small).jpg");
+                for (var n = 2; File.Exists(path); n++)
+                    path = System.IO.Path.Combine(Paths.Shelf, System.IO.Path.GetFileNameWithoutExtension(src) + $" (small {n}).jpg");
+                using (var fs = File.Create(path)) enc.Save(fs);
+                return path;
+            });
+            Add(new[] { dest });
+            var before = new FileInfo(src).Length;
+            var after = new FileInfo(dest).Length;
+            Notch.Hub.Notify(Glyphs.Package, "Compressed", $"{Ui.FormatBytes(before)} → {Ui.FormatBytes(after)}", Ui.Green, IslandPriority.Low, 3, "shelf-compress");
+            return dest;
+        }
+        catch (Exception ex)
+        {
+            Log.Info("compress: " + ex.Message);
+            Notch.Hub.Notify(Glyphs.Info, "Couldn't compress that image", ex.Message, Ui.Orange, IslandPriority.Low, 4, "shelf-compress");
+            return null;
+        }
+    }
+
+    /// <summary>Read the text in an image (Windows OCR) and copy it.</summary>
+    public async Task CopyTextAsync(ShelfItem item)
+    {
+        try
+        {
+            var text = await OcrService.RecognizeAsync(item.Path);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                Notch.Hub.Notify(Glyphs.Text, "No text found", item.Name, Ui.Gray, IslandPriority.Low, 3, "shelf-ocr");
+                return;
+            }
+            Notch.Clipboard.SetTextSilently(text.Trim());
+            var preview = text.Trim().Replace('\n', ' ');
+            Notch.Hub.Notify(Glyphs.Copy, "Text copied", preview.Length > 60 ? preview[..60] + "…" : preview, Ui.Green, IslandPriority.Low, 3, "shelf-ocr");
+        }
+        catch (Exception ex)
+        {
+            Log.Info("shelf ocr: " + ex.Message);
+            Notch.Hub.Notify(Glyphs.Info, "Couldn't read text", ex.Message, Ui.Orange, IslandPriority.Low, 4, "shelf-ocr");
+        }
+    }
+
     public IEnumerable<ShelfItem> Selection => Items.Any(i => i.Selected) ? Items.Where(i => i.Selected) : Items;
 
     internal static string OutputDir(string source)

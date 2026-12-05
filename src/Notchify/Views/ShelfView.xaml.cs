@@ -145,4 +145,13 @@ public partial class ShelfView : UserControl
     private void Remove_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i) Notch.Shelf.Remove(i); }
     private void ChangeIcon_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i && Ui.PickIcon() is { } icon) Notch.Shelf.SetIcon(i, icon); }
     private void ResetIcon_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i) Notch.Shelf.SetIcon(i, null); }
+    private void Share_Click(object sender, RoutedEventArgs e)
+    {
+        if (Item(sender) is not { } i) return;
+        // Share the whole selection when the clicked item is part of it.
+        var paths = i.Selected ? Notch.Shelf.Items.Where(x => x.Selected).Select(x => x.Path).ToList() : new List<string> { i.Path };
+        ShareService.ShareFiles(paths);
+    }
+    private async void CopyText_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i) await Notch.Shelf.CopyTextAsync(i); }
+    private async void Compress_Click(object sender, RoutedEventArgs e) { if (Item(sender) is { } i) await Notch.Shelf.CompressAsync(i); }
 }

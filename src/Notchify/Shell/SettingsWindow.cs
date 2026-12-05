@@ -381,6 +381,12 @@ public sealed class SettingsWindow : Window
             Field("Screen capture", () => S.Capture.Hotkey, v => S.Capture.Hotkey = v, "Empty = no shortcut"),
             Header("Screen time", "Powers the Screen time card. Counted on this PC only; idle time and the lock screen don't count."),
             Toggle("Track screen time", () => b.TrackScreenTime, v => b.TrackScreenTime = v),
+            Header("Updates", "New versions come from GitHub Releases. Nothing installs without a click unless you turn that on."),
+            Toggle("Check for updates", () => S.Updates.Enabled, v => S.Updates.Enabled = v),
+            Toggle("Install updates automatically", () => S.Updates.InstallAutomatically, v => S.Updates.InstallAutomatically = v,
+                tip: "Downloads in the background and restarts NotchX by itself (takes a second)"),
+            Field("Repository", () => S.Updates.Repository, v => S.Updates.Repository = v.Trim(), "owner/name on GitHub. Empty = the official NotchX"),
+            Buttons(Chip("Check now", (_, _) => _ = Notch.Updates.CheckAsync(true), Glyphs.Refresh)),
             Header("Your data", $"Everything lives in {Paths.Root}."),
             Buttons(
                 Chip("Open data folder", (_, _) => Ui.OpenUrl(Paths.Root), Glyphs.Folder),
@@ -446,6 +452,10 @@ public sealed class SettingsWindow : Window
                 () => a.TabOverflow, v => a.TabOverflow = v, PreviewExpanded, "A second row makes the open notch taller so the page keeps its space"),
             TabTintSection(PreviewExpanded),
             ClockSection(PreviewExpanded),
+            Header("Fade when idle", "The closed notch turns see-through when you're not using it, and solid again on hover or when something happens."),
+            Toggle("Fade the closed notch when idle", () => a.IdleFade, v => a.IdleFade = v),
+            Slide("Idle visibility", 0.15, 1, () => a.IdleOpacity, v => a.IdleOpacity = v, "0%", hint: "How much of the notch stays visible while idle"),
+            Slide("Fade after (seconds)", 0.5, 10, () => a.IdleDelayMs / 1000.0, v => a.IdleDelayMs = (int)(v * 1000), "0.0"),
             Header("Frosted glass", "Blurs whatever is behind the open notch, like Windows 11's own flyouts."),
             Toggle("Frosted glass", () => a.Glass, v => a.Glass = v, PreviewExpanded),
             glassNote,
@@ -726,6 +736,7 @@ public sealed class SettingsWindow : Window
             Toggle("Keystroke HUD (for presenting)", () => h.KeystrokeHud, v => h.KeystrokeHud = v, Restart, "Password fields are never shown"),
             Header("Alerts"),
             Toggle("Download finished", () => h.DownloadAlerts, v => h.DownloadAlerts = v, Restart),
+            Toggle("Download in progress (live, with speed)", () => h.DownloadProgress, v => h.DownloadProgress = v, () => Notch.Downloads.Start()),
             Toggle("Sound output changed (headphones on / off)", () => h.OutputSwitchIsland, v => h.OutputSwitchIsland = v),
             Toggle("Camera / microphone in use (privacy dot)", () => h.PrivacyIndicator, v => h.PrivacyIndicator = v),
             Header("Focus", "While Windows Do Not Disturb is on, low-priority islands stay quiet."),
@@ -740,6 +751,7 @@ public sealed class SettingsWindow : Window
         return Page(
             Note("Works with Spotify, Apple Music, Media Player, YouTube in any browser, and anything else that shows in Windows' media controls."),
             Toggle("Show music on the collapsed pill", () => m.ShowInPill, v => m.ShowInPill = v),
+            Toggle("Tint the notch with the album's colour", () => S.Huds.AlbumColorGlow, v => S.Huds.AlbumColorGlow = v),
             Toggle("Live audio spectrum (real FFT of system audio)", () => m.LiveSpectrum, v => m.LiveSpectrum = v),
             Toggle("Live spectrum on the collapsed pill too", () => m.SpectrumInPill, v => m.SpectrumInPill = v, tip: "Uses a little more CPU while music plays"),
             Toggle("Synced lyrics (LRCLIB)", () => m.Lyrics, v => m.Lyrics = v),
@@ -948,7 +960,11 @@ public sealed class SettingsWindow : Window
             Slide("Sessions before a long break", 2, 8, () => t.SessionsBeforeLongBreak, v => t.SessionsBeforeLongBreak = (int)v),
             Toggle("Chain sessions automatically", () => t.AutoStartNext, v => t.AutoStartNext = v),
             Toggle("Sound when a session ends", () => t.Sound, v => t.Sound = v),
-            Choice("Timer mascot", new[] { "🐢", "🐇", "🐱", "🦊", "🐧", "🚀", "🍅", "" }, () => t.Mascot, v => t.Mascot = v));
+            Choice("Timer mascot", new[] { "🐢", "🐇", "🐱", "🦊", "🐧", "🚀", "🍅", "" }, () => t.Mascot, v => t.Mascot = v),
+            Header("Focus mode", "During a focus session these apps are muted; their sound comes back when it ends or you pause."),
+            Toggle("Mute chat apps while focusing", () => S.Focus.MuteAppsDuringFocus, v => S.Focus.MuteAppsDuringFocus = v),
+            Field("Apps to mute", () => string.Join(", ", S.Focus.MutedApps), v => S.Focus.MutedApps = v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
+                "Process names, e.g. Discord, Telegram, WhatsApp, slack, ms-teams"));
     }
 
     // ---------------- Screen Capture ----------------
@@ -989,6 +1005,11 @@ public sealed class SettingsWindow : Window
             }),
             Toggle("Show a preview island (drag it into any app)", () => c.ShowPreview, v => c.ShowPreview = v),
             Field("Shortcut", () => c.Hotkey, v => c.Hotkey = v, "e.g. Ctrl+Shift+X — empty = none"),
+            Header("Shelf"),
+            Slide("Clear Shelf items older than (days)", 0, 30, () => S.Shelf.AutoClearDays, v => S.Shelf.AutoClearDays = (int)v, after: () => Notch.Shelf.AutoClear(),
+                hint: "0 = keep until you remove them. Files NotchX saved itself are deleted with them; your own files are never touched."),
+            Slide("Compress image: quality", 40, 100, () => S.Shelf.CompressQuality, v => S.Shelf.CompressQuality = (int)v, hint: "Right-click an image on the Shelf › Compress image"),
+            Slide("Compress image: longest side (px)", 800, 4000, () => S.Shelf.CompressMaxSide, v => S.Shelf.CompressMaxSide = (int)v),
             Header("Windows screenshots"),
             Toggle("Put Win+PrtScn / Snipping Tool saves on the Shelf", () => S.Huds.ScreenshotShelf, v => S.Huds.ScreenshotShelf = v, () => Notch.Modules.Restart("filealerts")));
     }
@@ -1040,6 +1061,7 @@ public sealed class SettingsWindow : Window
             Slide("Alert when a window reaches", 50, 100, () => ai.AlertAtPercent, v => ai.AlertAtPercent = (int)v, "0'%'"),
             Header("Closed notch", "A small chip like “Claude 42%” — green, orange at the alert level, red at the limit. Hover it for reset times; click to open AI Usage."),
             Toggle("Show usage in the closed notch", () => ai.ShowInNotch, v => ai.ShowInNotch = v),
+            Toggle("Show time until the session resets on the chip", () => ai.ShowResetCountdown, v => { ai.ShowResetCountdown = v; Notch.AiUsage.UpdateNotchChips(); }),
             Indented(Page(Notch.AiUsage.ChipProviders.Select(p => Toggle(p.Name, () => ai.NotchProviders.Contains(p.Id), v =>
             {
                 ai.NotchProviders.Remove(p.Id);
@@ -1116,6 +1138,7 @@ public sealed class SettingsWindow : Window
             Header("Brightness", Notch.Brightness.HasInternalPanel ? "Built-in screen found." : Notch.Brightness.HasExternal ? "Your monitor answers over DDC/CI." : "No adjustable display found — turn on DDC/CI in your monitor's on-screen menu."),
             Toggle("Also control external monitors over DDC/CI", () => S.Huds.ExternalMonitorBrightness, v => S.Huds.ExternalMonitorBrightness = v,
                 tip: "Desktops without a built-in screen always use DDC/CI"),
+            Note("Add the Displays card on Home (Settings › Home or the Home edit button) for per-monitor brightness, contrast, speaker volume and input switching."),
             Buttons(Chip("Windows display settings", (_, _) => Ui.OpenUrl("ms-settings:display"), Glyphs.Monitor)));
     }
 

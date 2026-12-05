@@ -27,9 +27,39 @@ public sealed class AppSettings
     public DocumentSettings Documents { get; set; } = new();
     public ClockSettings Clock { get; set; } = new();
     public NotificationSettings Notifications { get; set; } = new();
+    public UpdateSettings Updates { get; set; } = new();
+    public ShelfSettings Shelf { get; set; } = new();
+    public FocusSettings Focus { get; set; } = new();
 }
 
 /// <summary>Other apps' notifications mirrored in the notch (Microsoft Store build only).</summary>
+public sealed class UpdateSettings
+{
+    /// <summary>Check GitHub Releases for a newer NotchX every few hours.</summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>"owner/repo" to take releases from. Empty = the official repository.</summary>
+    public string Repository { get; set; } = "";
+    /// <summary>Install and restart as soon as an update is downloaded, instead of asking.</summary>
+    public bool InstallAutomatically { get; set; } = false;
+}
+
+public sealed class ShelfSettings
+{
+    /// <summary>Remove items older than this many days (files NotchX created are deleted; others just leave the shelf). 0 = never.</summary>
+    public int AutoClearDays { get; set; } = 0;
+    /// <summary>JPEG quality used by "Compress".</summary>
+    public int CompressQuality { get; set; } = 80;
+    /// <summary>Longest side in pixels used by "Compress" (0 = keep size).</summary>
+    public int CompressMaxSide { get; set; } = 2560;
+}
+
+public sealed class FocusSettings
+{
+    /// <summary>During a Pomodoro focus session, mute these apps (process names, without .exe).</summary>
+    public bool MuteAppsDuringFocus { get; set; } = true;
+    public List<string> MutedApps { get; set; } = new() { "Discord", "Telegram", "WhatsApp", "slack", "Teams", "ms-teams" };
+}
+
 public sealed class NotificationSettings
 {
     /// <summary>Slide new notifications out of the notch.</summary>
@@ -140,6 +170,12 @@ public sealed class AppearanceSettings
     public double GradientAngle { get; set; } = 90;
     public string BackgroundImage { get; set; } = "";
     public double BackgroundImageOpacity { get; set; } = 0.5;
+    /// <summary>When the closed notch isn't being used it fades to <see cref="IdleOpacity"/>; it turns solid on hover or news.</summary>
+    public bool IdleFade { get; set; } = true;
+    /// <summary>How visible the idle closed notch stays, 0.15 (barely there) to 1 (solid).</summary>
+    public double IdleOpacity { get; set; } = 0.45;
+    /// <summary>How long the closed notch waits after the last use before fading.</summary>
+    public int IdleDelayMs { get; set; } = 2500;
     /// <summary>Scales text and controls inside the notch (0.8–1.4).</summary>
     public double UiScale { get; set; } = 1.0;
     /// <summary>Text under the tab icons: "Always", "Selected" (only the open tab) or "Never".</summary>
@@ -206,6 +242,10 @@ public sealed class HudSettings
     public int LowBatteryLevel { get; set; } = 20;
     public bool LowBatterySound { get; set; } = true;
     public bool DownloadAlerts { get; set; } = true;
+    /// <summary>Show downloads in progress (browser .crdownload/.part files) as a live activity on the closed notch.</summary>
+    public bool DownloadProgress { get; set; } = true;
+    /// <summary>Tint the closed notch's edge with the colour of the album art while music plays.</summary>
+    public bool AlbumColorGlow { get; set; } = true;
     public bool ScreenshotShelf { get; set; } = true;
     public bool DriveAlerts { get; set; } = true;
     public bool PrivacyIndicator { get; set; } = true;
@@ -332,6 +372,8 @@ public sealed class AiUsageSettings
     /// Claude Code sign-in already on this PC. Falls back to the local-log estimate when unavailable.
     /// </summary>
     public bool ClaudeAccountLimits { get; set; } = true;
+    /// <summary>Show time until the 5-hour window resets on the notch chip ("Claude 40% · 2h05").</summary>
+    public bool ShowResetCountdown { get; set; } = true;
     public int AlertAtPercent { get; set; } = 85;
     /// <summary>Show a usage chip ("Claude 42%") on the closed notch.</summary>
     public bool ShowInNotch { get; set; } = true;

@@ -62,6 +62,7 @@ public static class LayoutEditor
         new("timer", "Timer", Glyphs.Stopwatch, "Pomodoro countdown with start / pause", 2, 2),
         new("system", "System", Glyphs.Chart, "CPU, memory and network", 3, 1),
         new("launcher", "Apps", Glyphs.Apps, "Your pinned apps from the Launcher", 3, 1),
+        new("displays", "Displays", Glyphs.Monitor, "External monitors: brightness, contrast, volume and input switching (DDC/CI)", 3, 2),
     };
 
     public static CardInfo? Info(string type) => Catalog.FirstOrDefault(c => c.Type == type);

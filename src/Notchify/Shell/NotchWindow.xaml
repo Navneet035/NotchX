@@ -181,6 +181,17 @@
                         <ContentControl x:Name="TabContent" Grid.Row="1" Margin="0,8,0,0" Focusable="False" />
                     </Grid>
 
+                    <!-- Album-colour tint while music plays (Settings › HUDs › Album colour glow) -->
+                    <Border x:Name="ArtGlow" IsHitTestVisible="False" Opacity="0"
+                            CornerRadius="{Binding CornerRadius, ElementName=Pill}">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop x:Name="ArtGlowTop" Offset="0" Color="#00000000" />
+                                <GradientStop x:Name="ArtGlowBottom" Offset="1" Color="#00000000" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+
                     <!-- Hairline glass rim -->
                     <Border x:Name="Rim" BorderBrush="{StaticResource GlassRimBrush}" BorderThickness="1"
                             CornerRadius="{Binding CornerRadius, ElementName=Pill}" IsHitTestVisible="False" />

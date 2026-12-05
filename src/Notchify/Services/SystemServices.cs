@@ -80,6 +80,48 @@ public sealed class BatteryService : ObservableObject
     public int Percent { get => _percent; private set { if (Set(ref _percent, value)) Raise(nameof(Glyph)); } }
     public bool Charging { get => _charging; private set { if (Set(ref _charging, value)) Raise(nameof(Glyph)); } }
     public bool PluggedIn { get => _pluggedIn; private set => Set(ref _pluggedIn, value); }
+
+    /// <summary>Plug-in animation: a battery that fills up to the current level, with a bolt and the percentage.</summary>
+    private static System.Windows.FrameworkElement ChargingView(int percent)
+    {
+        const double w = 46, h = 20;
+        var fill = new System.Windows.Shapes.Rectangle
+        {
+            Fill = Ui.Green, RadiusX = 3, RadiusY = 3, Width = 0, Height = h - 6,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new System.Windows.Thickness(3, 0, 0, 0),
+        };
+        var shell = new System.Windows.Controls.Border
+        {
+            Width = w, Height = h, CornerRadius = new System.Windows.CornerRadius(5), BorderThickness = new System.Windows.Thickness(1.5),
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(160, 255, 255, 255)),
+            Child = new System.Windows.Controls.Grid { Children = { fill } },
+        };
+        var nub = new System.Windows.Controls.Border
+        {
+            Width = 3, Height = 8, CornerRadius = new System.Windows.CornerRadius(0, 2, 2, 0), Margin = new System.Windows.Thickness(1, 0, 0, 0),
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(160, 255, 255, 255)),
+        };
+        var bolt = Views.ViewKit.Icon(Glyphs.Bolt, 12, System.Windows.Media.Brushes.White);
+        bolt.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+        bolt.VerticalAlignment = System.Windows.VerticalAlignment.Center;
+        var battery = new System.Windows.Controls.Grid { Children = { shell, bolt } };
+        var label = Views.ViewKit.Text($"Charging  {percent}%", "Title", 13);
+        label.VerticalAlignment = System.Windows.VerticalAlignment.Center;
+        label.Margin = new System.Windows.Thickness(10, 0, 0, 0);
+        var row = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center, VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            Margin = new System.Windows.Thickness(14, 8, 14, 8),
+            Children = { battery, nub, label },
+        };
+        nub.VerticalAlignment = System.Windows.VerticalAlignment.Center;
+        var target = (w - 6 - 3) * System.Math.Clamp(percent, 3, 100) / 100.0;
+        row.Loaded += (_, _) => fill.BeginAnimation(System.Windows.FrameworkElement.WidthProperty,
+            new System.Windows.Media.Animation.DoubleAnimation(0, target, System.TimeSpan.FromMilliseconds(900))
+            { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+        return row;
+    }
     public bool HasBattery { get => _hasBattery; private set => Set(ref _hasBattery, value); }
     public string Glyph => Glyphs.Battery(Math.Max(0, _percent), _charging);
     public string Text => _hasBattery ? $"{_percent}%" : "";
@@ -117,7 +159,8 @@ public sealed class BatteryService : ObservableObject
                     Accent = PluggedIn ? Ui.Green : Ui.Gray,
                     Progress = Percent / 100.0,
                     Priority = IslandPriority.Low,
-                    Duration = TimeSpan.FromSeconds(2.5),
+                    Duration = TimeSpan.FromSeconds(PluggedIn ? 3 : 2.5),
+                    CustomContent = PluggedIn ? ChargingView(Percent) : null,
                 });
         }
 
