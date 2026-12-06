@@ -98,6 +98,13 @@ public sealed class AiUsageModule : NotchModule
             info.Children.Add(bar);
             info.Children.Add(Text(p.WeeklyLabel, "Caption"));
         }
+        if (p.History.Count >= 2)
+        {
+            var line = new Controls.Sparkline { Height = 26, Values = p.History, Max = 100, Margin = new Thickness(0, 6, 0, 0), ToolTip = "5-hour session use over the last 24 hours" };
+            line.SetResourceReference(Controls.Sparkline.StrokeProperty, "AccentBrush");
+            info.Children.Add(line);
+            info.Children.Add(Text("Last 24 hours", "Caption", 10));
+        }
 
         var nums = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
         nums.Children.Add(Text($"Today  {p.TokensTodayText} · {p.CostTodayText}", "Caption"));

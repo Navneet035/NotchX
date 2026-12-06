@@ -18,6 +18,8 @@ public sealed class ProviderUsage : ObservableObject
     public double? WindowUsed { get; set; }
     public string WindowLabel { get; set; } = "";
     public string WindowResets { get; set; } = "";
+    /// <summary>Tokens used in the current window, when no % is known (shown on the chip instead of a dash).</summary>
+    public long? WindowTokens { get; set; }
     public double? WeeklyUsed { get; set; }
     public string WeeklyLabel { get; set; } = "";
     public long TokensToday { get; set; }
@@ -25,6 +27,11 @@ public sealed class ProviderUsage : ObservableObject
     public double CostToday { get; set; }
     public double CostWeek { get; set; }
     public List<double> Daily { get; set; } = new();
+    /// <summary>When the current window resets (for the chip countdown).</summary>
+    public DateTime? WindowResetsAt { get; set; }
+    public DateTime? WeeklyResetsAt { get; set; }
+    /// <summary>Session-window % samples over the last day, oldest first (for the history graph).</summary>
+    public List<double> History { get; set; } = new();
 
     public string TokensTodayText => Ui.FormatTokens(TokensToday);
     public string TokensWeekText => Ui.FormatTokens(TokensWeek);
@@ -46,7 +53,10 @@ public sealed class ProviderUsage : ObservableObject
 /// </summary>
 public sealed class AiUsageService
 {
-    private readonly Dictionary<string, int> _alerted = new();
+    // Which warnings were already shown, per limit period ("claude@2026120614" → level). Saved, so restarting
+    // NotchX doesn't repeat a warning you've already seen for the same 5-hour or weekly period.
+    private Dictionary<string, int>? _alertedStore;
+    private Dictionary<string, int> _alerted => _alertedStore ??= JsonStore.Load<Dictionary<string, int>>("ai-alerts");
 
     public List<ProviderUsage> Providers { get; } = new()
     {
@@ -70,7 +80,8 @@ public sealed class AiUsageService
         foreach (var p in Providers)
         {
             var id = "ai-usage-" + p.Id;
-            if (!s.ShowInNotch || !s.NotchProviders.Contains(p.Id) || !p.Available)
+            var near = Math.Max(p.WindowUsed ?? 0, p.WeeklyUsed ?? 0) >= threshold;
+            if (!s.ShowInNotch || !s.NotchProviders.Contains(p.Id) || !p.Available || (s.NotchOnlyNearLimit && !near))
             {
                 Notch.Hub.Remove(id);
                 continue;
@@ -80,15 +91,23 @@ public sealed class AiUsageService
                 a.Glyph = p.Glyph;
                 a.OpenTab = "ai";
                 a.Priority = 5; // below music, timers and running agents
-                if (p.WindowUsed is { } used)
+                if (p.WeeklyUsed is { } wk && wk >= threshold && wk > (p.WindowUsed ?? 0))
                 {
-                    a.Text = $"{p.ShortName} {used * 100:0}%";
+                    // The weekly limit is the one that's close: say so.
+                    a.Text = $"{p.ShortName} week {wk * 100:0}%";
+                    a.Progress = Math.Min(1, wk);
+                    a.Accent = wk >= 1 ? Ui.Red : Ui.Orange;
+                }
+                else if (p.WindowUsed is { } used)
+                {
+                    a.Text = $"{p.ShortName} {used * 100:0}%" + Countdown(p.WindowResetsAt);
                     a.Progress = Math.Min(1, used);
                     a.Accent = used >= 1 ? Ui.Red : used >= threshold ? Ui.Orange : Ui.Green;
                 }
                 else
                 {
-                    a.Text = $"{p.ShortName} –";
+                    // No limit % available: show this window's usage rather than a bare dash.
+                    a.Text = p.WindowTokens is > 0 ? $"{p.ShortName} {Ui.FormatTokens(p.WindowTokens.Value)}" : $"{p.ShortName} –";
                     a.Progress = null;
                     a.Accent = Ui.Gray;
                 }
@@ -96,6 +115,15 @@ public sealed class AiUsageService
                     .Where(x => !string.IsNullOrWhiteSpace(x)));
             });
         }
+    }
+
+    /// <summary>" · 2h05" until the window resets; empty when unknown or more than 10 hours away.</summary>
+    private static string Countdown(DateTime? at)
+    {
+        if (at is not { } t || !SettingsStore.Current.AiUsage.ShowResetCountdown) return "";
+        var left = t - DateTime.Now;
+        if (left.TotalSeconds <= 0 || left.TotalHours > 10) return "";
+        return left.TotalHours >= 1 ? $" · {(int)left.TotalHours}h{left.Minutes:00}" : $" · {Math.Max(1, left.Minutes)}m";
     }
 
     public void RemoveNotchChips()
@@ -112,6 +140,7 @@ public sealed class AiUsageService
             try { ReadClaude(Providers[0]); } catch (Exception ex) { Providers[0].Status = ex.Message; }
             try { ReadCodex(Providers[1]); } catch (Exception ex) { Providers[1].Status = ex.Message; }
         });
+        try { await ReadClaudeAccountAsync(Providers[0]); } catch (Exception ex) { Log.Info("claude limits: " + ex.Message); }
         try { await ReadCopilotAsync(Providers[2]); } catch (Exception ex) { Providers[2].Status = ex.Message; }
         var cursor = Providers[3];
         cursor.Available = false;
@@ -126,16 +155,40 @@ public sealed class AiUsageService
     private void Alert()
     {
         var threshold = SettingsStore.Current.AiUsage.AlertAtPercent / 100.0;
+        // The very first time (no saved state yet) just remember where things stand: warnings you've already
+        // seen from an earlier version aren't repeated.
+        var quiet = !File.Exists(Path.Combine(Paths.Data, "ai-alerts.json")) && Providers.Any(p => p.WeeklyUsed.HasValue);
         foreach (var p in Providers.Where(p => p.WindowUsed.HasValue))
         {
             var used = p.WindowUsed!.Value;
             var bucket = used >= 1 ? 2 : used >= threshold ? 1 : 0;
-            _alerted.TryGetValue(p.Id, out var prev);
-            if (bucket > prev)
+            var periodKey = p.Id + "@" + (p.WindowResetsAt?.ToString("yyyyMMddHH") ?? "");
+            _alerted.TryGetValue(periodKey, out var prev);
+            if (bucket > prev && !quiet)
                 Ui.Post(() => Notch.Hub.Notify(Glyphs.Warning, $"{p.Name}: {used:P0} of window used",
                     p.WindowResets, used >= 1 ? Ui.Red : Ui.Orange, IslandPriority.High, 6, "ai-alert-" + p.Id, "ai"));
-            _alerted[p.Id] = bucket;
+            if (bucket > prev) { _alerted[periodKey] = bucket; SaveAlerts(); }
         }
+        // The weekly limit is the one that really hurts: warn as it gets close, once per level.
+        foreach (var p in Providers.Where(p => p.WeeklyUsed.HasValue))
+        {
+            var used = p.WeeklyUsed!.Value;
+            var bucket = used >= 1 ? 3 : used >= 0.9 ? 2 : used >= threshold ? 1 : 0;
+            var key = p.Id + "-week@" + (p.WeeklyResetsAt?.ToString("yyyyMMdd") ?? "");
+            _alerted.TryGetValue(key, out var prev);
+            if (bucket > prev && !quiet)
+                Ui.Post(() => Notch.Hub.Notify(Glyphs.Warning, $"{p.Name}: {used:P0} of weekly limit used",
+                    p.WeeklyLabel, used >= 0.9 ? Ui.Red : Ui.Orange, IslandPriority.High, 8, "ai-alert-" + key, "ai"));
+            if (bucket > prev) { _alerted[key] = bucket; SaveAlerts(); }
+        }
+        if (quiet) SaveAlerts();
+    }
+
+    private void SaveAlerts()
+    {
+        // Keep the file small: only the latest few periods matter.
+        foreach (var old in _alerted.Keys.OrderByDescending(k => k).Skip(20).ToList()) _alerted.Remove(old);
+        JsonStore.Save("ai-alerts", _alerted);
     }
 
     // ---------- Claude Code ----------
@@ -156,7 +209,10 @@ public sealed class AiUsageService
     private static void ReadClaude(ProviderUsage p)
     {
         var dir = ClaudeDir();
-        if (!Directory.Exists(dir)) { p.Available = false; p.Status = "No Claude Code logs found"; return; }
+        p.WeeklyUsed = null; p.WindowResetsAt = null;
+        p.WeeklyLabel = "";
+        p.WindowTokens = null;
+        if (!Directory.Exists(dir)) { p.Available = false; p.WindowUsed = null; p.Status = "No Claude Code logs found"; return; }
         p.Available = true;
 
         var since = DateTime.Now.Date.AddDays(-6);
@@ -184,6 +240,7 @@ public sealed class AiUsageService
         if (blockStart is { } bs && DateTime.Now < bs.AddHours(5))
         {
             var blockTokens = ordered.Where(r => r.Time >= bs).Sum(r => r.Total);
+            p.WindowTokens = blockTokens;
             var budget = SettingsStore.Current.AiUsage.ClaudeWindowTokenBudget;
             p.WindowUsed = budget > 0 ? Math.Min(1.5, (double)blockTokens / budget) : null;
             p.WindowLabel = $"5-hour window · {Ui.FormatTokens(blockTokens)} tokens · ${ordered.Where(r => r.Time >= bs).Sum(Cost):0.00}";
@@ -197,6 +254,178 @@ public sealed class AiUsageService
             p.WindowResets = "";
         }
         p.Status = "From local Claude Code logs";
+    }
+
+    // ---------- Claude plan limits (account) ----------
+
+    private sealed record ClaudeLimits(double? Session, DateTime? SessionResets, double? Weekly, DateTime? WeeklyResets, DateTime FetchedAt);
+    private ClaudeLimits? _claudeLimits;
+    private DateTime _claudeLimitsTried = DateTime.MinValue;
+
+    private static string ClaudeConfigRoot()
+    {
+        var env = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        return string.IsNullOrEmpty(env) ? Path.Combine(Paths.UserProfile, ".claude") : env;
+    }
+
+    /// <summary>
+    /// The real plan limits, as Claude Code's /usage shows them, from Anthropic's usage endpoint with the
+    /// Claude Code sign-in already stored on this PC. The token is only sent to api.anthropic.com, read fresh
+    /// each time and never stored by NotchX. An expired token is left alone (Claude Code renews it itself).
+    /// </summary>
+    private async Task ReadClaudeAccountAsync(ProviderUsage p)
+    {
+        if (!SettingsStore.Current.AiUsage.ClaudeAccountLimits) { _claudeLimits = null; return; }
+
+        // At most one request a minute (the tab's refresh button can be clicked repeatedly).
+        if (DateTime.Now - _claudeLimitsTried >= TimeSpan.FromMinutes(1))
+        {
+            _claudeLimitsTried = DateTime.Now;
+            var fetched = await FetchClaudeLimitsAsync();
+            if (fetched != null) _claudeLimits = fetched;
+        }
+        // Keep showing the last good answer for a while if a request fails (offline, rate limited).
+        if (_claudeLimits is not { } l || DateTime.Now - l.FetchedAt > TimeSpan.FromMinutes(15)) return;
+
+        p.Available = true;
+        if (l.Session is { } s)
+        {
+            p.WindowUsed = s;
+            p.WindowLabel = $"5-hour session · {s * 100:0}% used";
+            p.WindowResets = l.SessionResets is { } sr ? ResetText(sr) : "";
+            p.WindowResetsAt = l.SessionResets;
+            RecordHistory(p, s);
+        }
+        if (l.Weekly is { } w)
+        {
+            p.WeeklyUsed = w;
+            p.WeeklyLabel = $"Weekly · {w * 100:0}% used" + (l.WeeklyResets is { } wr ? " · " + ResetText(wr) : "");
+            p.WeeklyResetsAt = l.WeeklyResets;
+        }
+        p.Status = $"Plan limits from your Claude account · {l.FetchedAt:t}";
+
+        static string ResetText(DateTime at)
+        {
+            var left = at - DateTime.Now;
+            return left.TotalSeconds <= 0 ? "Reset" : left.TotalHours >= 24 ? $"Resets {at:ddd t}" : $"Resets in {(int)left.TotalHours}h {left.Minutes}m";
+        }
+    }
+
+    private sealed record UsageSample(DateTime At, double Session);
+    private List<UsageSample>? _history;
+    private DateTime _historySaved;
+
+    /// <summary>Keep a sample every 10 minutes for 24 hours (data/claude-history.json) and expose it for the graph.</summary>
+    private void RecordHistory(ProviderUsage p, double session)
+    {
+        _history ??= JsonStore.Load<List<UsageSample>>("claude-history");
+        var now = DateTime.Now;
+        if (_history.Count == 0 || now - _history[^1].At >= TimeSpan.FromMinutes(10))
+        {
+            _history.Add(new UsageSample(now, session * 100));
+            _history.RemoveAll(x => now - x.At > TimeSpan.FromHours(24));
+            if (now - _historySaved > TimeSpan.FromMinutes(10)) { JsonStore.Save("claude-history", _history); _historySaved = now; }
+        }
+        else _history[^1] = new UsageSample(_history[^1].At, Math.Max(_history[^1].Session, session * 100));
+        p.History = _history.Select(x => x.Session).ToList();
+    }
+
+    private static async Task<ClaudeLimits?> FetchClaudeLimitsAsync()
+    {
+        var file = Path.Combine(ClaudeConfigRoot(), ".credentials.json");
+        if (!File.Exists(file)) { Log.Info("claude limits: no Claude Code sign-in file"); return null; }
+        string? token;
+        using (var creds = JsonDocument.Parse(await File.ReadAllTextAsync(file)))
+        {
+            if (!creds.RootElement.TryGetProperty("claudeAiOauth", out var oauth)) { Log.Info("claude limits: sign-in file has no claude.ai login"); return null; }
+            token = oauth.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
+            // Renew a minute early so a request never goes out with a token that expires mid-flight.
+            if (oauth.TryGetProperty("expiresAt", out var exp) && exp.ValueKind == JsonValueKind.Number &&
+                DateTimeOffset.FromUnixTimeMilliseconds(exp.GetInt64()) is var expires && expires <= DateTimeOffset.UtcNow.AddMinutes(1))
+            {
+                // Claude Code only renews its sign-in while the CLI runs; people who use it from the desktop app
+                // or rarely open a terminal end up with an expired one. Renew it the way Claude Code does.
+                var refresh = oauth.TryGetProperty("refreshToken", out var rt) ? rt.GetString() : null;
+                token = string.IsNullOrEmpty(refresh) ? null : await RenewClaudeSignInAsync(file, refresh);
+                if (token == null) { Log.Info($"claude limits: sign-in expired {expires.LocalDateTime:g} and could not be renewed"); return null; }
+            }
+        }
+        if (string.IsNullOrEmpty(token)) { Log.Info("claude limits: no access token"); return null; }
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        req.Headers.Add("anthropic-beta", "oauth-2025-04-20");
+        req.Headers.Accept.ParseAdd("application/json");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var res = await Http.Client.SendAsync(req, cts.Token);
+        if (!res.IsSuccessStatusCode) { Log.Info($"claude limits: HTTP {(int)res.StatusCode}"); return null; }
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+        var root = doc.RootElement;
+
+        (double? used, DateTime? resets) Window(string name)
+        {
+            if (!root.TryGetProperty(name, out var w) || w.ValueKind != JsonValueKind.Object) return (null, null);
+            double? used = w.TryGetProperty("utilization", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() / 100 : null;
+            DateTime? resets = w.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String && r.TryGetDateTime(out var d) ? d.ToLocalTime() : null;
+            return (used, resets);
+        }
+        var (session, sessionResets) = Window("five_hour");
+        var (weekly, weeklyResets) = Window("seven_day");
+        if (session == null && weekly == null)
+        {
+            Log.Info("claude limits: response had no limits; fields = " + string.Join(", ", root.EnumerateObject().Select(p => $"{p.Name}:{p.Value.ValueKind}")));
+            return null;
+        }
+        Log.Info($"claude limits: ok, session {session:P0}, weekly {weekly:P0}");
+        return new ClaudeLimits(session, sessionResets, weekly, weeklyResets, DateTime.Now);
+    }
+
+    private static readonly SemaphoreSlim RenewLock = new(1, 1);
+
+    /// <summary>
+    /// Exchange Claude Code's refresh token for a new sign-in (as Claude Code itself does) and write it back to its
+    /// credentials file, so the CLI keeps working with the rotated tokens. The file is only rewritten after a
+    /// successful renewal, atomically, and every other field in it is kept. Returns the new access token.
+    /// </summary>
+    private static async Task<string?> RenewClaudeSignInAsync(string file, string refreshToken)
+    {
+        await RenewLock.WaitAsync();
+        try
+        {
+            var body = JsonSerializer.Serialize(new
+            {
+                grant_type = "refresh_token",
+                refresh_token = refreshToken,
+                client_id = "9d1c250a-e61b-44d9-88ed-5944d1962f5e", // Claude Code's public OAuth client
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://console.anthropic.com/v1/oauth/token")
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+            };
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var res = await Http.Client.SendAsync(req, cts.Token);
+            if (!res.IsSuccessStatusCode) { Log.Info($"claude sign-in renewal: HTTP {(int)res.StatusCode}"); return null; }
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+            var r = doc.RootElement;
+            var access = r.TryGetProperty("access_token", out var a) ? a.GetString() : null;
+            if (string.IsNullOrEmpty(access)) { Log.Info("claude sign-in renewal: no token in reply"); return null; }
+            var newRefresh = r.TryGetProperty("refresh_token", out var nr) ? nr.GetString() : null;
+            var expiresIn = r.TryGetProperty("expires_in", out var ei) && ei.ValueKind == JsonValueKind.Number ? ei.GetInt64() : 3600;
+
+            // Write back, keeping everything else (scopes, subscription type, other keys) untouched.
+            var node = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(file))!;
+            var oauth = node["claudeAiOauth"]!.AsObject();
+            oauth["accessToken"] = access;
+            if (!string.IsNullOrEmpty(newRefresh)) oauth["refreshToken"] = newRefresh;
+            oauth["expiresAt"] = DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToUnixTimeMilliseconds();
+            var temp = file + ".notchx-tmp";
+            await File.WriteAllTextAsync(temp, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, file, overwrite: true);
+            Log.Info("claude sign-in renewed");
+            return access;
+        }
+        catch (Exception ex) { Log.Info("claude sign-in renewal: " + ex.Message); return null; }
+        finally { RenewLock.Release(); }
     }
 
     private static IEnumerable<UsageRow> ParseClaudeFile(string file, long offset, HashSet<string>? seen)

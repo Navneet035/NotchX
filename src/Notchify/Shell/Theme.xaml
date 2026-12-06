@@ -453,6 +453,69 @@
         </Setter>
     </Style>
 
+    <!-- Control-Center style bar: a thick rounded bar that fills with colour, icon (Tag) on the left, value on the right. -->
+    <Style TargetType="Slider" x:Key="ControlBar">
+        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="IsMoveToPointEnabled" Value="True" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Minimum" Value="0" />
+        <Setter Property="Maximum" Value="100" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Slider">
+                    <Grid Background="Transparent">
+                        <Border x:Name="TrackBg" CornerRadius="15" Background="#1AFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1" />
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource SliderTrackButton}">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate TargetType="RepeatButton">
+                                            <Border CornerRadius="15,0,0,15" MinWidth="0"
+                                                    Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}" />
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource SliderTrackButton}" />
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Width="6">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border CornerRadius="0,15,15,0" Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}" />
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                        <!-- Soft highlight so the bar reads as glass, not a flat block. -->
+                        <Border CornerRadius="15" IsHitTestVisible="False">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Offset="0" Color="#1FFFFFFF" />
+                                    <GradientStop Offset="0.55" Color="#00FFFFFF" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <TextBlock Style="{StaticResource Icon}" Text="{TemplateBinding Tag}" FontSize="13" Foreground="White"
+                                   HorizontalAlignment="Left" VerticalAlignment="Center" Margin="11,0,0,0" IsHitTestVisible="False" />
+                        <TextBlock Text="{Binding Value, RelativeSource={RelativeSource TemplatedParent}, StringFormat={}{0:0}%}" FontSize="11.5"
+                                   FontWeight="SemiBold" Foreground="#D9FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   Margin="0,0,12,0" IsHitTestVisible="False" Typography.NumeralAlignment="Tabular" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="TrackBg" Property="Background" Value="#24FFFFFF" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="Slider">
         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
         <Setter Property="IsMoveToPointEnabled" Value="True" />

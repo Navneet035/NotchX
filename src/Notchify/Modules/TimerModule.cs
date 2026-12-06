@@ -21,7 +21,47 @@ public sealed class TimerModule : NotchModule
     public override string Glyph => Glyphs.Stopwatch;
     public override string Description => "Pomodoro with session chaining, countdowns, a stopwatch, streaks and a 7-day focus chart.";
 
-    public TimerModule() => _tick.Tick += (_, _) => Tick();
+    public TimerModule()
+    {
+        _tick.Tick += (_, _) => Tick();
+        Changed += SyncFocusMute;
+    }
+
+    // ---- Focus mode: chat apps go quiet while a focus session runs ----
+    private readonly HashSet<int> _focusMuted = new();
+    private bool _muting;
+    private DateTime _muteChecked;
+
+    /// <summary>Mute the apps in Settings › Timer › Focus while a focus session runs; give them their sound back after.</summary>
+    private void SyncFocusMute()
+    {
+        var f = SettingsStore.Current.Focus;
+        var want = Running && Phase == TimerPhase.Focus && f.MuteAppsDuringFocus;
+        // Re-check now and then so an app opened mid-session goes quiet too.
+        if (want == _muting && (!want || DateTime.Now - _muteChecked < TimeSpan.FromSeconds(20))) return;
+        _muteChecked = DateTime.Now;
+        try
+        {
+            Notch.Audio.RefreshSessions();
+            if (want)
+            {
+                var names = new HashSet<string>(f.MutedApps.Select(n => n.Trim()), StringComparer.OrdinalIgnoreCase);
+                foreach (var session in Notch.Audio.Sessions.Where(x => names.Contains(x.ProcessName) && !x.Muted))
+                {
+                    session.Muted = true;
+                    _focusMuted.Add(session.Pid);
+                }
+                if (!_muting && _focusMuted.Count > 0) Log.Info($"focus: muted {_focusMuted.Count} app(s)");
+            }
+            else
+            {
+                foreach (var session in Notch.Audio.Sessions.Where(x => _focusMuted.Contains(x.Pid))) session.Muted = false;
+                _focusMuted.Clear();
+            }
+        }
+        catch (Exception ex) { Log.Info("focus mute: " + ex.Message); }
+        _muting = want;
+    }
 
     public TimerPhase Phase { get; private set; } = TimerPhase.Focus;
     public bool Running { get; private set; }
@@ -48,6 +88,8 @@ public sealed class TimerModule : NotchModule
     {
         _tick.Stop();
         Notch.Hub.Remove("timer");
+        Running = false;
+        SyncFocusMute(); // never leave chat apps muted when the timer is switched off or NotchX quits
     }
 
     public TimeSpan Total => _total;

@@ -92,7 +92,7 @@ public sealed class ScreenshotWatcher : IDisposable
             await Task.Delay(400);
             Ui.Post(() =>
             {
-                Notch.Shelf.Add(new[] { e.FullPath });
+                if (!Notch.Shelf.AddScreenshot(e.FullPath, isClipboardCopy: false)) return; // same shot, already shown
                 Notch.Hub.Show(new Island
                 {
                     Glyph = Glyphs.Crop,

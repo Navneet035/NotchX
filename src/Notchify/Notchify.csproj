@@ -14,7 +14,7 @@
     <!-- The app is called NotchX; the code namespaces keep their original "Notchify" name. -->
     <AssemblyName>NotchX</AssemblyName>
     <RootNamespace>Notchify</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Product>NotchX</Product>
     <AssemblyTitle>NotchX</AssemblyTitle>
     <Authors>Navneet</Authors>
@@ -39,6 +39,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="PDFsharp" Version="6.2.4" />
     <PackageReference Include="System.Management" Version="8.0.0" />

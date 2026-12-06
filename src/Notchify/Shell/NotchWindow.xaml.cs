@@ -28,7 +28,7 @@ public partial class NotchWindow : Window, INotchShell
     private readonly DispatcherTimer _hoverTimer = new();
     private readonly DispatcherTimer _collapseTimer = new();
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(15) };
-    private readonly DispatcherTimer _topmostTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer _topmostTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private IntPtr _hwnd;
     private NotchState _state = NotchState.Collapsed;
     private string _tab = "home";
@@ -43,19 +43,28 @@ public partial class NotchWindow : Window, INotchShell
     public NotchWindow()
     {
         InitializeComponent();
-        ActivityStrip.ItemsSource = Notch.Hub.Activities;
+        // One thing at a time: the closed notch shows only the most important activity (music, a download, a timer…);
+        // the rest wait their turn instead of crowding the pill.
+        ActivityStrip.ItemsSource = _shownActivity;
 
         _hoverTimer.Tick += (_, _) => { _hoverTimer.Stop(); OnHoverDwell(); };
         _collapseTimer.Tick += (_, _) => { _collapseTimer.Stop(); TryAutoCollapse(); };
         _leaveWatch.Tick += LeaveWatch_Tick;
         _clockTimer.Tick += (_, _) => UpdateHeader();
         _topmostTimer.Tick += (_, _) => EnsureTopmost();
+        _idleTimer.Tick += IdleTimer_Tick;
+        Notch.Media.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(Services.MediaService.ArtColor) or nameof(Services.MediaService.IsPlaying) or "" or null)
+                Dispatcher.BeginInvoke(UpdateArtGlow);
+        };
 
         Pill.MouseEnter += Pill_MouseEnter;
         Pill.MouseLeave += Pill_MouseLeave;
         Pill.MouseLeftButtonUp += Pill_Click;
         Pill.MouseWheel += Pill_MouseWheel;
         Pill.DragEnter += Pill_DragEnter;
+        Pill.DragOver += Pill_DragOver;
         Pill.Drop += Pill_Drop;
         Pill.SizeChanged += (_, _) => { UpdateClip(); UpdateGlass(); };
         Pill.ContextMenu = new ContextMenu();
@@ -64,13 +73,17 @@ public partial class NotchWindow : Window, INotchShell
         Header.MouseWheel += Header_MouseWheel;
         Header.SizeChanged += Header_SizeChanged;
         PreviewKeyDown += OnPreviewKeyDown;
-        Deactivated += (_, _) => { if (_state == NotchState.Expanded && !_dragging && !_scripted && !CursorOverPill() && PinToggle.IsChecked != true) Collapse(); };
+        Deactivated += (_, _) => { if (_state == NotchState.Expanded && !_dragging && !_scripted && _menusOpen == 0 && !CursorOverPill() && PinToggle.IsChecked != true) Collapse(); };
+        // A right-click menu or a drop-down list is its own little window: moving into it isn't "leaving the notch".
+        EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.OpenedEvent, new RoutedEventHandler((_, _) => MenuOpened()));
+        EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.ClosedEvent, new RoutedEventHandler((_, _) => MenuClosed()));
         // Any drag that starts inside the notch (windows between desktops, shelf files, launcher tiles, Home cards…)
         // keeps it open until the drop: during a drag Windows stops reporting that the mouse is over us.
         AddHandler(DragDrop.QueryContinueDragEvent, new QueryContinueDragEventHandler(OnQueryContinueDrag), true);
 
         Notch.Hub.PropertyChanged += Hub_PropertyChanged;
         Notch.Hub.Activities.CollectionChanged += Activities_CollectionChanged;
+        QueueSyncShown();
         Notch.Modules.Changed += () => { RebuildTabs(); };
         Notch.Battery.PropertyChanged += (_, _) => UpdateHeader();
         Notch.KeepAwake.PropertyChanged += (_, _) => CaffeineToggle.IsChecked = Notch.KeepAwake.IsActive;
@@ -86,6 +99,7 @@ public partial class NotchWindow : Window, INotchShell
         var ex = Native.GetWindowLong(_hwnd, Native.GWL_EXSTYLE);
         Native.SetWindowLong(_hwnd, Native.GWL_EXSTYLE, ex | Native.WS_EX_TOOLWINDOW); // keep out of Alt+Tab
         HwndSource.FromHwnd(_hwnd)!.AddHook(WndProc);
+        try { WTSRegisterSessionNotification(_hwnd, 0 /* this session */); } catch { }
         Native.AddClipboardFormatListener(_hwnd);
         Notch.Hotkeys.Attach(_hwnd);
         Notch.Foreground.Start(_hwnd);
@@ -97,6 +111,7 @@ public partial class NotchWindow : Window, INotchShell
         _clockTimer.Start();
         _topmostTimer.Start();
         GoCollapsed(animate: false);
+        Dispatcher.BeginInvoke(Prewarm, DispatcherPriority.ApplicationIdle);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -114,6 +129,14 @@ public partial class NotchWindow : Window, INotchShell
                 break;
             case Native.WM_POWERBROADCAST:
                 Notch.Battery.Refresh();
+                // Back from sleep: displays may have been re-enumerated and the transparent window can stop drawing.
+                if (wParam.ToInt32() is 0x7 /* PBT_APMRESUMESUSPEND */ or 0x12 /* PBT_APMRESUMEAUTOMATIC */) ScheduleRecover();
+                break;
+            case 0x02B1: // WM_WTSSESSION_CHANGE (unlock, reconnect)
+                ScheduleRecover();
+                break;
+            case var m when m == TaskbarCreatedMsg && m != 0: // Explorer restarted
+                ScheduleRecover();
                 break;
             case Native.WM_DISPLAYCHANGE:
             case Native.WM_DPICHANGED when !_positioning:
@@ -175,18 +198,72 @@ public partial class NotchWindow : Window, INotchShell
         UpdateGlass();
     }
 
+    private static readonly int TaskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int RegisterWindowMessage(string msg);
+    [DllImport("wtsapi32.dll")] private static extern bool WTSRegisterSessionNotification(IntPtr hwnd, int flags);
+
+    /// <summary>
+    /// Watchdog, every few seconds: keep the notch top-most, shown, on its display, and visible unless it is
+    /// deliberately hidden for a fullscreen app. Something (Win+D, Explorer restarting, sleep, a display change)
+    /// could otherwise leave it hidden until NotchX was restarted.
+    /// </summary>
     private void EnsureTopmost()
     {
-        if (_hwnd == IntPtr.Zero || !IsVisible) return;
+        if (_hwnd == IntPtr.Zero) return;
+        // Watchdog for islands: never let one be held once the cursor has gone.
+        if (Notch.Hub.HoldCurrent && !CursorOverPill() && !_dragging) Notch.Hub.HoldCurrent = false;
+        if (!Native.IsWindowVisible(_hwnd) || Native.IsIconic(_hwnd))
+        {
+            Native.ShowWindow(_hwnd, 4 /* SW_SHOWNOACTIVATE */);
+            PositionWindow();
+        }
+        else if (Native.GetWindowRect(_hwnd, out var r))
+        {
+            // Moved or resized behind our back (display re-arranged, DPI change missed): put it back.
+            var screen = System.Windows.Forms.Screen.FromHandle(_hwnd).Bounds;
+            var expectedLeft = screen.Left + (screen.Width - (r.Right - r.Left)) / 2;
+            if (r.Top != screen.Top || Math.Abs(r.Left - expectedLeft) > 2) PositionWindow();
+        }
+        if (!_hiddenForFullscreen && PillHost.Visibility != Visibility.Visible)
+        {
+            PillHost.Visibility = Visibility.Visible;
+            UpdateGlass();
+        }
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         _glass.KeepBelow(_hwnd);
+        EnsureIdleFade();
+    }
+
+    private bool _recoverPending;
+
+    /// <summary>After resume/unlock/Explorer restart: wait for things to settle, then re-place and redraw.</summary>
+    private void ScheduleRecover()
+    {
+        if (_recoverPending) return;
+        _recoverPending = true;
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            _recoverPending = false;
+            PositionWindow();
+            Notch.Foreground.Recheck();
+            OnFullscreenChanged(Notch.Foreground.FullscreenActive);
+            RefreshSize(animate: false);
+            Root.InvalidateVisual(); // a layered window can come back from sleep without repainting
+            EnsureTopmost();
+        };
+        t.Start();
     }
 
     private void OnFullscreenChanged(bool fullscreen)
     {
-        if (!SettingsStore.Current.Behavior.HideInFullscreen) return;
-        _hiddenForFullscreen = fullscreen;
-        PillHost.Visibility = fullscreen && _state != NotchState.Island ? Visibility.Hidden : Visibility.Visible;
+        // With the setting off, never stay hidden (it may have been turned off while hidden).
+        var hide = fullscreen && SettingsStore.Current.Behavior.HideInFullscreen;
+        if (hide == _hiddenForFullscreen && PillHost.Visibility == (hide && _state == NotchState.Collapsed ? Visibility.Hidden : Visibility.Visible)) return;
+        _hiddenForFullscreen = hide;
+        PillHost.Visibility = hide && _state == NotchState.Collapsed ? Visibility.Hidden : Visibility.Visible;
+        if (!hide) EnsureTopmost();
         UpdateGlass();
     }
 
@@ -234,6 +311,10 @@ public partial class NotchWindow : Window, INotchShell
         PositionWindow();
         RefreshSize(animate: false);
         UpdateFill();
+        // The display or the hide-in-fullscreen option may have changed: re-decide visibility now.
+        if (_hwnd != IntPtr.Zero) { Notch.Foreground.Recheck(); OnFullscreenChanged(Notch.Foreground.FullscreenActive); }
+        UpdateArtGlow();
+        ScheduleIdleFade();
     }
 
     private string? _tabLabels;
@@ -318,9 +399,11 @@ public partial class NotchWindow : Window, INotchShell
         if (_state == NotchState.Expanded) return;
         _peeking = false;
         _state = NotchState.Expanded;
+        _idleTimer.Stop();
+        Unfade();
         PillHost.Visibility = Visibility.Visible;
         _tab = tab ?? DefaultTab();
-        ShowTab(_tab);
+        ShowTab(_tab, animate: false);
         ShowLayer(ExpandedLayer);
         RefreshSize(animate: true);
         UpdateHeader();
@@ -376,12 +459,85 @@ public partial class NotchWindow : Window, INotchShell
         ShowLayer(CompactLayer);
         RefreshSize(animate);
         if (_hiddenForFullscreen) PillHost.Visibility = Visibility.Hidden;
+        ScheduleIdleFade();
+    }
+
+    // ---------------- Idle fade ----------------
+    // The closed notch fades see-through when nothing is happening and turns solid on hover, when it opens, or when
+    // an island/notification shows. Every path back to the closed state re-arms the fade, and the watchdog re-checks
+    // it, so it can never get stuck solid after switching tabs or apps.
+
+    private readonly DispatcherTimer _idleTimer = new();
+    private bool _faded;
+
+    private void ScheduleIdleFade()
+    {
+        var a = SettingsStore.Current.Appearance;
+        _idleTimer.Stop();
+        if (!a.IdleFade || _state != NotchState.Collapsed) { Unfade(); return; }
+        _idleTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(500, a.IdleDelayMs));
+        _idleTimer.Start();
+    }
+
+    private void IdleTimer_Tick(object? sender, EventArgs e)
+    {
+        _idleTimer.Stop();
+        var a = SettingsStore.Current.Appearance;
+        if (!a.IdleFade || _state != NotchState.Collapsed || _dragging) return;
+        if (CursorOverPill()) { ScheduleIdleFade(); return; } // still being looked at
+        _faded = true;
+        AnimateOpacity(Math.Clamp(a.IdleOpacity, 0.15, 1), 450);
+    }
+
+    /// <summary>Back to solid (hover, open, island). Cheap to call often.</summary>
+    private void Unfade()
+    {
+        if (!_faded && PillHost.Opacity >= 0.999) return;
+        _faded = false;
+        AnimateOpacity(1, 140);
+    }
+
+    private void AnimateOpacity(double to, int ms)
+    {
+        if (!SettingsStore.Current.Appearance.AnimationsEnabled) { PillHost.BeginAnimation(OpacityProperty, null); PillHost.Opacity = to; return; }
+        PillHost.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
+        {
+            EasingFunction = ShrinkEase,
+        }, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    /// <summary>Tint the bottom of the notch with the album's colour while music plays.</summary>
+    private void UpdateArtGlow()
+    {
+        var on = SettingsStore.Current.Huds.AlbumColorGlow && Notch.Media.IsPlaying;
+        if (on)
+        {
+            var c = Notch.Media.ArtColor;
+            ArtGlowTop.Color = Color.FromArgb(0, c.R, c.G, c.B);
+            ArtGlowBottom.Color = Color.FromArgb(110, c.R, c.G, c.B);
+        }
+        var to = on ? 1.0 : 0.0;
+        if (Math.Abs(ArtGlow.Opacity - to) < 0.01 && ArtGlow.HasAnimatedProperties == false) return;
+        ArtGlow.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(500)), HandoffBehavior.SnapshotAndReplace);
+    }
+
+    /// <summary>Watchdog: closed, not hovered, solid and no fade pending → fade it again.</summary>
+    private void EnsureIdleFade()
+    {
+        var a = SettingsStore.Current.Appearance;
+        if (!a.IdleFade) { if (_faded || PillHost.Opacity < 0.999) Unfade(); return; }
+        if (_state == NotchState.Collapsed && !_faded && !_idleTimer.IsEnabled && !CursorOverPill()) ScheduleIdleFade();
+        if (_state != NotchState.Collapsed && (_faded || PillHost.Opacity < 0.999)) Unfade();
     }
 
     private void GoIsland(Island island)
     {
         if (_state == NotchState.Expanded) return; // the open panel wins; island waits its turn
         _state = NotchState.Island;
+        // A new island only stays put while the cursor is actually on it.
+        Notch.Hub.HoldCurrent = CursorOverPill();
+        _idleTimer.Stop();
+        Unfade();
         PillHost.Visibility = Visibility.Visible;
         IslandLayer.Content = island.CustomContent ?? (object)island;
         ShowLayer(IslandLayer);
@@ -395,7 +551,7 @@ public partial class NotchWindow : Window, INotchShell
             if (layer == target)
             {
                 layer.Visibility = Visibility.Visible;
-                Fade(layer, 0, 1, 220, 70);
+                Fade(layer, 0, 1, 200, 40);
             }
             else layer.Visibility = Visibility.Collapsed;
         }
@@ -465,21 +621,135 @@ public partial class NotchWindow : Window, INotchShell
         UpdateClip();
         UpdateGlass();
 
+        var generation = ++_sizeGeneration;
         if (!animate || !a.AnimationsEnabled)
         {
             Pill.BeginAnimation(WidthProperty, null);
             Pill.BeginAnimation(HeightProperty, null);
             Pill.Width = w; Pill.Height = h;
+            EndMorph();
             return;
         }
+        if (Math.Abs(w - Pill.ActualWidth) < 0.5 && Math.Abs(h - Pill.ActualHeight) < 0.5 && Pill.HasAnimatedProperties == false)
+        {
+            Pill.Width = w; Pill.Height = h;
+            return;
+        }
+
         var speed = Math.Max(0.25, a.AnimationSpeed);
         var growing = h > Pill.ActualHeight + 1;
-        IEasingFunction ease = growing
-            ? new BackEase { Amplitude = 0.28, EasingMode = EasingMode.EaseOut } // a little overshoot feels springy
-            : new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds((growing ? 420 : 300) / speed);
-        Pill.BeginAnimation(WidthProperty, new DoubleAnimation(w, dur) { EasingFunction = ease });
-        Pill.BeginAnimation(HeightProperty, new DoubleAnimation(h, dur) { EasingFunction = ease });
+        var dur = TimeSpan.FromMilliseconds((growing ? 380 : 280) / speed);
+        BeginMorph(w, h);
+        var wAnim = new DoubleAnimation(w, dur) { EasingFunction = growing ? GrowEase : ShrinkEase };
+        var hAnim = new DoubleAnimation(h, dur) { EasingFunction = growing ? GrowEase : ShrinkEase };
+        hAnim.Completed += (_, _) => { if (generation == _sizeGeneration) EndMorph(); };
+        Timeline.SetDesiredFrameRate(wAnim, 60);
+        Timeline.SetDesiredFrameRate(hAnim, 60);
+        Pill.BeginAnimation(WidthProperty, wAnim, HandoffBehavior.SnapshotAndReplace);
+        Pill.BeginAnimation(HeightProperty, hAnim, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    // Shared, frozen easings: no per-animation allocations. A light overshoot when growing feels springy.
+    private static readonly IEasingFunction GrowEase = Freeze(new BackEase { Amplitude = 0.22, EasingMode = EasingMode.EaseOut });
+    private static readonly IEasingFunction ShrinkEase = Freeze(new CubicEase { EasingMode = EasingMode.EaseOut });
+    private static IEasingFunction Freeze(EasingFunctionBase e) { e.Freeze(); return e; }
+
+    private int _sizeGeneration;
+    private bool _morphing;
+
+    /// <summary>
+    /// While the pill changes size, keep the expensive parts still: the open panel is laid out once at its final size
+    /// (the pill's clip reveals it) instead of on every frame, and the blurred shadow — re-rasterised whenever the pill
+    /// resizes — is hidden until the motion ends.
+    /// </summary>
+    // Animation timing: frames rendered and the longest gap between two, logged when a morph is slow.
+    private readonly System.Diagnostics.Stopwatch _morphClock = new();
+    private TimeSpan _lastFrame, _worstGap;
+    private int _frames;
+    private string _morphWhat = "";
+
+    private void OnMorphFrame(object? sender, EventArgs e)
+    {
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        if (now == _lastFrame) return; // same frame reported twice
+        if (_frames > 0 && now - _lastFrame > _worstGap) _worstGap = now - _lastFrame;
+        _lastFrame = now;
+        _frames++;
+    }
+
+    private void StartMorphTrace()
+    {
+        if (_morphClock.IsRunning) CompositionTarget.Rendering -= OnMorphFrame;
+        _frames = 0; _worstGap = TimeSpan.Zero; _lastFrame = TimeSpan.Zero;
+        _morphWhat = _state.ToString();
+        _morphClock.Restart();
+        CompositionTarget.Rendering += OnMorphFrame;
+    }
+
+    private void StopMorphTrace()
+    {
+        if (!_morphClock.IsRunning) return;
+        _morphClock.Stop();
+        CompositionTarget.Rendering -= OnMorphFrame;
+        var ms = _morphClock.Elapsed.TotalMilliseconds;
+        var fps = _frames / Math.Max(0.001, ms / 1000);
+        if (TraceAnimations || _worstGap.TotalMilliseconds > 50)
+            Log.Info($"anim {_morphWhat}: {ms:0} ms, {_frames} frames ({fps:0} fps), worst gap {_worstGap.TotalMilliseconds:0} ms, tier {RenderCapability.Tier >> 16}");
+    }
+
+    private const bool TraceAnimations = false;
+
+    private void BeginMorph(double w, double h)
+    {
+        StartMorphTrace();
+        _morphing = true;
+        Controls.SpectrumBars.Hold = true;
+        ShadowHost.BeginAnimation(OpacityProperty, null);
+        ShadowHost.Opacity = 0;
+        ShadowHost.Visibility = Visibility.Hidden; // hidden elements skip rendering, so the blur isn't recomputed
+        if (_state == NotchState.Expanded)
+        {
+            BeginMorphLayout(w, h);
+            // Draw the panel once into a bitmap and just move that while the pill grows, instead of re-rendering
+            // every card (and their shadow effects) on each frame.
+            if (ExpandedLayer.CacheMode == null)
+                ExpandedLayer.CacheMode = new BitmapCache { RenderAtScale = 1, SnapsToDevicePixels = true, EnableClearType = false };
+        }
+        else ReleaseExpandedLayer();
+    }
+
+    private void BeginMorphLayout(double w, double h)
+    {
+        var m = ExpandedLayer.Margin;
+        var scale = ExpandedLayer.LayoutTransform is ScaleTransform st ? st.ScaleX : 1;
+        ExpandedLayer.Width = Math.Max(0, (w - m.Left - m.Right) / scale);
+        ExpandedLayer.Height = Math.Max(0, (h - m.Top - m.Bottom) / scale);
+        ExpandedLayer.HorizontalAlignment = HorizontalAlignment.Center;
+        ExpandedLayer.VerticalAlignment = VerticalAlignment.Top;
+    }
+
+    private void EndMorph()
+    {
+        StopMorphTrace();
+        Controls.SpectrumBars.Hold = false;
+        var wasMorphing = _morphing;
+        _morphing = false; // before UpdateClip: it skips the glass shadow cut-out while morphing
+        ReleaseExpandedLayer();
+        UpdateClip();
+        UpdateGlass();
+        if (!wasMorphing && ShadowHost.Visibility == Visibility.Visible && ShadowHost.Opacity >= 1) return;
+        ShadowHost.Visibility = Visibility.Visible;
+        Fade(ShadowHost, ShadowHost.Opacity, 1, 160, 0);
+    }
+
+    private void ReleaseExpandedLayer()
+    {
+        ExpandedLayer.CacheMode = null; // back to crisp, live rendering (ClearType text, live controls)
+        if (double.IsNaN(ExpandedLayer.Width) && double.IsNaN(ExpandedLayer.Height)) return;
+        ExpandedLayer.Width = double.NaN;
+        ExpandedLayer.Height = double.NaN;
+        ExpandedLayer.HorizontalAlignment = HorizontalAlignment.Stretch;
+        ExpandedLayer.VerticalAlignment = VerticalAlignment.Stretch;
     }
 
     private void UpdateClip()
@@ -504,6 +774,7 @@ public partial class NotchWindow : Window, INotchShell
         geo.Freeze();
         PillContent.Clip = geo;
         // Over glass the shadow must stay outside the pill, or it darkens the frosted area.
+        if (_morphing) return; // the shadow is hidden while the pill moves; EndMorph rebuilds this once
         ShadowHost.Clip = _glassActive && _state != NotchState.Collapsed
             ? new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-80, -80, w + 160, h + 160)), geo)
             : null;
@@ -519,17 +790,41 @@ public partial class NotchWindow : Window, INotchShell
         else if (_state == NotchState.Island) GoCollapsed(animate: true);
     }
 
+    private readonly System.Collections.ObjectModel.ObservableCollection<LiveActivity> _shownActivity = new();
+    private bool _syncQueued;
+
+    private void QueueSyncShown()
+    {
+        if (_syncQueued) return;
+        _syncQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _syncQueued = false;
+            var top = Notch.Hub.Activities.OrderByDescending(a => a.Priority).FirstOrDefault();
+            if (_shownActivity.Count == 1 && _shownActivity[0] == top) return;
+            _shownActivity.Clear();
+            if (top != null) _shownActivity.Add(top);
+            if (_state == NotchState.Collapsed) RefreshSize(animate: true);
+        }, DispatcherPriority.Background);
+    }
+
     private void Activities_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        QueueSyncShown();
         if (e.NewItems != null)
             foreach (LiveActivity a in e.NewItems)
                 a.PropertyChanged += (_, pe) =>
                 {
+                    if (pe.PropertyName == nameof(LiveActivity.Priority)) QueueSyncShown();
                     if (pe.PropertyName is nameof(LiveActivity.Text) or nameof(LiveActivity.HasImage) or nameof(LiveActivity.HasProgress))
                         NotifyActivityLayoutChanged();
                 };
         if (_state == NotchState.Collapsed)
+        {
             Dispatcher.BeginInvoke(() => RefreshSize(animate: true), DispatcherPriority.Loaded);
+            // Something new on the notch (music started, a timer, an agent): show it solid for a moment.
+            if (e.NewItems?.Cast<LiveActivity>().Any(a => a.Id != Services.IdleClockService.ActivityId) == true) { Unfade(); ScheduleIdleFade(); }
+        }
     }
 
     /// <summary>Activities update their text in place; re-measure the pill now and then.</summary>
@@ -573,6 +868,8 @@ public partial class NotchWindow : Window, INotchShell
     private void Pill_MouseEnter(object sender, MouseEventArgs e)
     {
         _collapseTimer.Stop();
+        _idleTimer.Stop();
+        Unfade();
         if (_state == NotchState.Island) Notch.Hub.HoldCurrent = true;
         var b = SettingsStore.Current.Behavior;
         if ((b.HoverToOpen || b.PeekOnHover) && _state != NotchState.Expanded)
@@ -602,7 +899,10 @@ public partial class NotchWindow : Window, INotchShell
     private void Pill_MouseLeave(object sender, MouseEventArgs e)
     {
         _hoverTimer.Stop();
-        if (_state == NotchState.Island) Notch.Hub.HoldCurrent = false;
+        if (_state == NotchState.Collapsed) ScheduleIdleFade();
+        // Always release: the island may already be gone (an action was clicked), and a hold left behind
+        // would stop every later island (downloads, Caps Lock…) from ever timing out.
+        Notch.Hub.HoldCurrent = false;
         if (_peeking) { _peeking = false; Notch.Hub.DismissByKey("peek"); }
         var b = SettingsStore.Current.Behavior;
         if (_state == NotchState.Expanded && b.AutoCollapse && PinToggle.IsChecked != true && !_dragging)
@@ -613,6 +913,40 @@ public partial class NotchWindow : Window, INotchShell
     }
 
     private bool _dragging;
+
+    // ---- menus and drop-downs keep the notch open ----
+    private int _menusOpen;
+
+    private void MenuOpened()
+    {
+        _menusOpen++;
+        _collapseTimer.Stop();
+    }
+
+    private void MenuClosed()
+    {
+        _menusOpen = Math.Max(0, _menusOpen - 1);
+        if (_menusOpen > 0) return;
+        // Menu gone and the cursor is elsewhere: close the usual way after the usual delay.
+        Dispatcher.BeginInvoke(() =>
+        {
+            var b = SettingsStore.Current.Behavior;
+            if (_state == NotchState.Expanded && b.AutoCollapse && PinToggle.IsChecked != true && !CursorOverPill())
+            {
+                _collapseTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(600, b.AutoCollapseDelayMs));
+                _collapseTimer.Start();
+            }
+        }, DispatcherPriority.Input);
+    }
+
+    private bool ComboOpen() =>
+        Keyboard.FocusedElement is DependencyObject d && FindAncestor<ComboBox>(d) is { IsDropDownOpen: true };
+
+    private static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
+    {
+        while (d != null && d is not T) d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        return d as T;
+    }
 
     private void OnQueryContinueDrag(object sender, QueryContinueDragEventArgs e)
     {
@@ -679,7 +1013,8 @@ public partial class NotchWindow : Window, INotchShell
     {
         if (_state != NotchState.Expanded) { _leaveWatch.Stop(); StopOutsideClickWatch(); return; }
         var b = SettingsStore.Current.Behavior;
-        var holding = !b.AutoCollapse || PinToggle.IsChecked == true || _scripted || LayoutEditor.IsEditing || _dragging
+        var holding = !b.AutoCollapse || PinToggle.IsChecked == true || _scripted || LayoutEditor.IsEditing || _dragging || _menusOpen > 0
+            || ComboOpen()
             || MouseHeld() || (IsActive && Keyboard.FocusedElement is TextBox);
         if (holding || CursorOverPill())
         {
@@ -737,7 +1072,7 @@ public partial class NotchWindow : Window, INotchShell
     private void OnClickAnywhere(Native.POINT pt)
     {
         if (_state != NotchState.Expanded) { StopOutsideClickWatch(); return; }
-        if (PinToggle.IsChecked == true || _scripted || _dragging) return;
+        if (PinToggle.IsChecked == true || _scripted || _dragging || _menusOpen > 0 || ComboOpen()) return;
         try
         {
             var topLeft = Pill.PointToScreen(new Point(0, 0));
@@ -789,20 +1124,28 @@ public partial class NotchWindow : Window, INotchShell
 
     private void Pill_DragEnter(object sender, DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        if (_state != NotchState.Expanded || (_tab != "shelf" && _tab != "launcher" && _tab != "documents")) OpenTab("shelf");
+        // Files from Explorer, and images/links dragged out of a browser, all open the shelf.
+        if (!Services.ShelfService.CanAccept(e.Data)) return;
+        var filesOnly = e.Data.GetDataPresent(DataFormats.FileDrop);
+        if (_state != NotchState.Expanded || (_tab != "shelf" && (!filesOnly || (_tab != "launcher" && _tab != "documents")))) OpenTab("shelf");
         e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void Pill_DragOver(object sender, DragEventArgs e)
+    {
+        // Without this, browsers (which offer Copy|Link, not Move) show a "not allowed" cursor over the notch.
+        if (e.Handled || !Services.ShelfService.CanAccept(e.Data)) return;
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
     }
 
     private void Pill_Drop(object sender, DragEventArgs e)
     {
-        if (e.Handled) return;
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
-        {
-            Notch.Shelf.Add(files);
-            OpenTab("shelf");
-            e.Handled = true;
-        }
+        if (e.Handled || !Services.ShelfService.CanAccept(e.Data)) return;
+        _ = Notch.Shelf.AddFromDropAsync(e.Data);
+        OpenTab("shelf");
+        e.Handled = true;
     }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -1202,12 +1545,10 @@ public partial class NotchWindow : Window, INotchShell
         menu.Items.Add(settings);
     }
 
-    private void ShowTab(string id)
+    private FrameworkElement? GetOrCreateView(string id)
     {
         var module = Notch.Modules.Get(id);
-        if (module == null || !module.HasTab) return;
-        _tab = id;
-        SettingsStore.Current.Behavior.LastTab = id;
+        if (module == null || !module.HasTab) return null;
         if (!_views.TryGetValue(id, out var view))
         {
             try { view = module.CreateView() ?? new TextBlock { Text = module.Title }; }
@@ -1218,6 +1559,41 @@ public partial class NotchWindow : Window, INotchShell
             }
             _views[id] = view; // views are cached: switching tabs never tears down running work
         }
+        return view;
+    }
+
+    /// <summary>
+    /// Build and lay out the tabs you're likely to open, invisibly, while the notch is idle. Creating a view and
+    /// its first layout took ~300 ms, which froze the very first open and made it jump instead of grow.
+    /// </summary>
+    private void Prewarm()
+    {
+        if (_state != NotchState.Collapsed) return;
+        try
+        {
+            var b = SettingsStore.Current.Behavior;
+            var first = DefaultTab();
+            foreach (var id in new[] { first, b.LastTab, "shelf" }.Distinct()) GetOrCreateView(id);
+            if (!_views.TryGetValue(first, out var view)) return;
+            var a = SettingsStore.Current.Appearance;
+            TabContent.Content = view;
+            _tab = first;
+            BeginMorphLayout(a.ExpandedWidth, a.ExpandedHeight + _headerExtra);
+            ExpandedLayer.Visibility = Visibility.Hidden; // laid out, never drawn
+            ExpandedLayer.Measure(new Size(ExpandedLayer.Width, ExpandedLayer.Height));
+            ExpandedLayer.Arrange(new Rect(0, 0, ExpandedLayer.Width, ExpandedLayer.Height));
+            ExpandedLayer.Visibility = Visibility.Collapsed;
+            ReleaseExpandedLayer();
+        }
+        catch (Exception ex) { Log.Info("prewarm: " + ex.Message); }
+    }
+
+    private void ShowTab(string id, bool animate = true)
+    {
+        var view = GetOrCreateView(id);
+        if (view == null) return;
+        _tab = id;
+        SettingsStore.Current.Behavior.LastTab = id;
         TabContent.Content = view;
         if (LayoutEditor.IsEditing) RebuildTabs(); // highlight the current chip
         UpdateEditButtons();
@@ -1229,6 +1605,9 @@ public partial class NotchWindow : Window, INotchShell
         // With labels only on the open tab, widths change as you switch, so re-fit the row.
         if (SettingsStore.Current.Appearance.TabLabels == "Selected") LayoutTabs();
         else UpdateMoreButton();
+        // While the panel itself is opening it already fades in; a second animation inside it would force a full
+        // redraw every frame (and defeat the bitmap cache used during the open).
+        if (!animate) { TabContent.BeginAnimation(OpacityProperty, null); TabContent.Opacity = 1; return; }
         Fade(TabContent, 0.2, 1, 200, 0);
         Rise(TabContent, 6, 240);
     }

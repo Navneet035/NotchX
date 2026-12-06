@@ -27,9 +27,39 @@ public sealed class AppSettings
     public DocumentSettings Documents { get; set; } = new();
     public ClockSettings Clock { get; set; } = new();
     public NotificationSettings Notifications { get; set; } = new();
+    public UpdateSettings Updates { get; set; } = new();
+    public ShelfSettings Shelf { get; set; } = new();
+    public FocusSettings Focus { get; set; } = new();
 }
 
 /// <summary>Other apps' notifications mirrored in the notch (Microsoft Store build only).</summary>
+public sealed class UpdateSettings
+{
+    /// <summary>Check GitHub Releases for a newer NotchX every few hours.</summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>"owner/repo" to take releases from. Empty = the official repository.</summary>
+    public string Repository { get; set; } = "";
+    /// <summary>Install and restart as soon as an update is downloaded, instead of asking.</summary>
+    public bool InstallAutomatically { get; set; } = false;
+}
+
+public sealed class ShelfSettings
+{
+    /// <summary>Remove items older than this many days (files NotchX created are deleted; others just leave the shelf). 0 = never.</summary>
+    public int AutoClearDays { get; set; } = 0;
+    /// <summary>JPEG quality used by "Compress".</summary>
+    public int CompressQuality { get; set; } = 80;
+    /// <summary>Longest side in pixels used by "Compress" (0 = keep size).</summary>
+    public int CompressMaxSide { get; set; } = 2560;
+}
+
+public sealed class FocusSettings
+{
+    /// <summary>During a Pomodoro focus session, mute these apps (process names, without .exe).</summary>
+    public bool MuteAppsDuringFocus { get; set; } = true;
+    public List<string> MutedApps { get; set; } = new() { "Discord", "Telegram", "WhatsApp", "slack", "Teams", "ms-teams" };
+}
+
 public sealed class NotificationSettings
 {
     /// <summary>Slide new notifications out of the notch.</summary>
@@ -85,6 +115,8 @@ public sealed class CaptureSettings
     public bool CopyToClipboard { get; set; } = true;
     public bool AddToShelf { get; set; } = true;
     public bool SaveToFolder { get; set; } = false;
+    /// <summary>Also put screenshots taken with Windows' own tools (Win+Shift+S, Print Screen, Snipping Tool) on the shelf.</summary>
+    public bool ShelfWindowsScreenshots { get; set; } = true;
     /// <summary>Empty = Pictures\Screenshots.</summary>
     public string Folder { get; set; } = "";
     public bool ShowPreview { get; set; } = true;
@@ -138,6 +170,15 @@ public sealed class AppearanceSettings
     public double GradientAngle { get; set; } = 90;
     public string BackgroundImage { get; set; } = "";
     public double BackgroundImageOpacity { get; set; } = 0.5;
+    /// <summary>When the closed notch isn't being used it fades to <see cref="IdleOpacity"/>; it turns solid on hover or news.</summary>
+    public bool IdleFade { get; set; } = true;
+    /// <summary>When nothing else is on the closed notch, show the time (and date) instead of an empty pill.</summary>
+    public bool IdleClock { get; set; } = true;
+    public bool IdleClockDate { get; set; } = true;
+    /// <summary>How visible the idle closed notch stays, 0.15 (barely there) to 1 (solid).</summary>
+    public double IdleOpacity { get; set; } = 0.45;
+    /// <summary>How long the closed notch waits after the last use before fading.</summary>
+    public int IdleDelayMs { get; set; } = 2500;
     /// <summary>Scales text and controls inside the notch (0.8–1.4).</summary>
     public double UiScale { get; set; } = 1.0;
     /// <summary>Text under the tab icons: "Always", "Selected" (only the open tab) or "Never".</summary>
@@ -156,6 +197,8 @@ public sealed class AppearanceSettings
 
 public sealed class BehaviorSettings
 {
+    /// <summary>Last version that ran; a newer one shows "What's new" once.</summary>
+    public string LastRunVersion { get; set; } = "";
     public bool HoverToOpen { get; set; } = true;
     public int HoverDelayMs { get; set; } = 180;
     public bool AutoCollapse { get; set; } = true;
@@ -195,7 +238,7 @@ public sealed class HudSettings
 {
     public bool VolumeHud { get; set; } = true;
     /// <summary>Intercept the volume keys so the stock Windows flyout never appears.</summary>
-    public bool ReplaceWindowsVolumeFlyout { get; set; } = false;
+    public bool ReplaceWindowsVolumeFlyout { get; set; } = true;
     public bool BrightnessHud { get; set; } = true;
     public bool CapsLockHud { get; set; } = true;
     public bool KeystrokeHud { get; set; } = false;
@@ -204,6 +247,10 @@ public sealed class HudSettings
     public int LowBatteryLevel { get; set; } = 20;
     public bool LowBatterySound { get; set; } = true;
     public bool DownloadAlerts { get; set; } = true;
+    /// <summary>Show downloads in progress (browser .crdownload/.part files) as a live activity on the closed notch.</summary>
+    public bool DownloadProgress { get; set; } = true;
+    /// <summary>Tint the closed notch's edge with the colour of the album art while music plays.</summary>
+    public bool AlbumColorGlow { get; set; } = true;
     public bool ScreenshotShelf { get; set; } = true;
     public bool DriveAlerts { get; set; } = true;
     public bool PrivacyIndicator { get; set; } = true;
@@ -224,6 +271,8 @@ public sealed class MediaSettings
     public bool LyricsInPill { get; set; } = false;
     public bool LiveSpectrum { get; set; } = true;
     public bool SpectrumInPill { get; set; } = false;
+    /// <summary>Song and artist on the closed notch next to the artwork.</summary>
+    public bool TitleInPill { get; set; } = true;
 }
 
 public sealed class WeatherSettings
@@ -325,9 +374,18 @@ public sealed class AiUsageSettings
     public string CodexDir { get; set; } = "";
     /// <summary>Token budget per 5-hour Claude window used for the progress ring and alerts (0 = no alert).</summary>
     public long ClaudeWindowTokenBudget { get; set; } = 0;
+    /// <summary>
+    /// Ask Anthropic for the real plan limits (5-hour session and weekly %, like Claude Code's /usage), using the
+    /// Claude Code sign-in already on this PC. Falls back to the local-log estimate when unavailable.
+    /// </summary>
+    public bool ClaudeAccountLimits { get; set; } = true;
+    /// <summary>Show time until the 5-hour window resets on the notch chip ("Claude 40% · 2h05").</summary>
+    public bool ShowResetCountdown { get; set; } = true;
     public int AlertAtPercent { get; set; } = 85;
     /// <summary>Show a usage chip ("Claude 42%") on the closed notch.</summary>
     public bool ShowInNotch { get; set; } = true;
+    /// <summary>Keep the closed notch clean: show the chip only once a session or weekly limit reaches the alert level.</summary>
+    public bool NotchOnlyNearLimit { get; set; } = true;
     /// <summary>Which apps get a chip on the closed notch: any of claude, codex, copilot.</summary>
     public List<string> NotchProviders { get; set; } = new() { "claude" };
     /// <summary>GitHub token for Copilot quota, encrypted with Windows DPAPI.</summary>

@@ -122,6 +122,9 @@ public sealed class ClipboardService
     public void OnClipboardChanged()
     {
         if (DateTime.Now < _ignoreUntil) return;
+        // Screenshots go to the shelf even when clipboard history is off (they used to stay only in the clipboard).
+        if (NextImageToShelf || SettingsStore.Current.Capture.ShelfWindowsScreenshots)
+            Ui.Dispatcher.BeginInvoke(StageScreenshot, System.Windows.Threading.DispatcherPriority.Background);
         var s = SettingsStore.Current.Clipboard;
         if (!s.Enabled) return;
         // Debounce apps that set the clipboard several times in a row.
@@ -129,6 +132,53 @@ public sealed class ClipboardService
         _lastCapture = DateTime.Now;
         // Let the source app finish writing every format.
         Ui.Dispatcher.BeginInvoke(Capture, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private DateTime _lastScreenshotStaged;
+
+    /// <summary>
+    /// A screenshot just landed on the clipboard (Snipping Tool / Win+Shift+S / Print Screen, or a capture NotchX
+    /// started with the Snipping Tool method): put a copy on the shelf so it can be dragged out or opened, and show it.
+    /// It lives in NotchX's shelf folder and is deleted when removed from the shelf.
+    /// </summary>
+    private void StageScreenshot()
+    {
+        try
+        {
+            var requested = NextImageToShelf;
+            if (!Clipboard.ContainsImage()) return;
+            var owner = Native.GetClipboardOwner();
+            var app = owner != IntPtr.Zero ? Native.GetProcessName(owner) ?? "" : "";
+            var fromScreenshotTool = app.Contains("ScreenClipping", StringComparison.OrdinalIgnoreCase) ||
+                                     app.Contains("SnippingTool", StringComparison.OrdinalIgnoreCase) ||
+                                     app.Contains("ScreenSketch", StringComparison.OrdinalIgnoreCase) ||
+                                     // Print Screen without a tool: the clipboard has no owner window.
+                                     (owner == IntPtr.Zero && !Clipboard.ContainsData(DataFormats.Html));
+            if (!requested && !(SettingsStore.Current.Capture.ShelfWindowsScreenshots && fromScreenshotTool)) return;
+            // Snipping Tool writes several formats in quick succession: keep one copy.
+            if ((DateTime.Now - _lastScreenshotStaged).TotalSeconds < 2) return;
+            var img = Clipboard.GetImage();
+            if (img == null) return;
+            _lastScreenshotStaged = DateTime.Now;
+            NextImageToShelf = false;
+            Directory.CreateDirectory(Paths.Shelf);
+            var shelfCopy = ShelfService.Unique(Path.Combine(Paths.Shelf, $"Screenshot {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png"));
+            SavePng(img, shelfCopy);
+            if (!Notch.Shelf.AddScreenshot(shelfCopy, isClipboardCopy: true)) return;
+            Notch.Hub.Show(new Island
+            {
+                Key = "capture",
+                Glyph = Glyphs.Crop,
+                Title = "Screenshot on the shelf",
+                Message = $"{img.PixelWidth} × {img.PixelHeight} · also in the clipboard",
+                Image = new System.Windows.Media.Imaging.BitmapImage(new Uri(shelfCopy)),
+                Accent = Ui.Teal,
+                Duration = TimeSpan.FromSeconds(4),
+                DragFiles = new[] { shelfCopy },
+                OpenTab = "shelf",
+            });
+        }
+        catch (Exception ex) { Log.Info("stage screenshot: " + ex.Message); }
     }
 
     private void Capture()
@@ -176,13 +226,6 @@ public sealed class ClipboardService
                 var path = Path.Combine(Paths.Clips, $"{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
                 SavePng(img, path);
                 item = new ClipItem { Kind = ClipKind.Image, ImagePath = path, ImageHash = hash };
-                if (NextImageToShelf)
-                {
-                    NextImageToShelf = false;
-                    var shelfCopy = Path.Combine(Paths.Shelf, $"Capture {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png");
-                    File.Copy(path, shelfCopy, true);
-                    Notch.Shelf.Add(new[] { shelfCopy });
-                }
                 if (s.Ocr) _ = OcrAsync(item);
             }
             if (item == null) return;

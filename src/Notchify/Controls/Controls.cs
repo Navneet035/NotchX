@@ -78,8 +78,15 @@ public sealed class SpectrumBars : FrameworkElement
         _rendering = false;
     }
 
+    /// <summary>
+    /// Set while the notch opens or closes: the bars hold still for those few hundred ms so the panel can be drawn
+    /// once and moved, instead of being redrawn 30 times a second mid-animation.
+    /// </summary>
+    public static bool Hold { get; set; }
+
     private void OnFrame(object? sender, EventArgs e)
     {
+        if (Hold) return;
         if ((DateTime.Now - _lastFrame).TotalMilliseconds < 33) return; // ~30 fps is plenty
         _lastFrame = DateTime.Now;
         if (!IsVisible) { Stop(); return; }

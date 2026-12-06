@@ -17,8 +17,11 @@
         <DataTemplate DataType="{x:Type core:LiveActivity}">
             <StackPanel Orientation="Horizontal" Margin="7,0" Background="Transparent" ToolTip="{Binding Detail}"
                         MouseLeftButtonUp="Activity_Click" Tag="{Binding}">
-                <Grid Width="20" Height="20" VerticalAlignment="Center">
-                    <Border CornerRadius="5" Visibility="{Binding HasImage, Converter={StaticResource Vis}}">
+                <Grid Width="22" Height="22" VerticalAlignment="Center" Visibility="{Binding HasIcon, Converter={StaticResource Vis}}">
+                    <Border CornerRadius="6" Visibility="{Binding HasImage, Converter={StaticResource Vis}}">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.55" Color="{Binding AccentColor}" />
+                        </Border.Effect>
                         <Border.Background>
                             <ImageBrush ImageSource="{Binding Image}" Stretch="UniformToFill" />
                         </Border.Background>
@@ -158,9 +161,8 @@
                                     <TextBlock x:Name="BatteryText" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,4,0" />
                                     <TextBlock x:Name="BatteryGlyph" Style="{StaticResource Icon}" FontSize="15" />
                                 </StackPanel>
-                                <!-- Window controls sit together in one glass capsule. -->
-                                <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1"
-                                        CornerRadius="999" Padding="2" VerticalAlignment="Center">
+                                <!-- Window controls: plain icons that light up on hover, no box around them. -->
+                                <Border Background="Transparent" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
                                         <ToggleButton x:Name="CaffeineToggle" Style="{StaticResource IconToggle}" Width="28" Height="28" FontSize="13" Content="&#xE945;" ToolTip="Keep awake" Click="Caffeine_Click" />
                                         <ToggleButton x:Name="EditToggle" Style="{StaticResource IconToggle}" Width="28" Height="28" FontSize="13" Content="&#xE70F;" ToolTip="Edit layout: add, arrange and resize Home cards; reorder or hide tabs" Click="Edit_Click" />
@@ -180,6 +182,17 @@
 
                         <ContentControl x:Name="TabContent" Grid.Row="1" Margin="0,8,0,0" Focusable="False" />
                     </Grid>
+
+                    <!-- Album-colour tint while music plays (Settings › HUDs › Album colour glow) -->
+                    <Border x:Name="ArtGlow" IsHitTestVisible="False" Opacity="0"
+                            CornerRadius="{Binding CornerRadius, ElementName=Pill}">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop x:Name="ArtGlowTop" Offset="0" Color="#00000000" />
+                                <GradientStop x:Name="ArtGlowBottom" Offset="1" Color="#00000000" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
 
                     <!-- Hairline glass rim -->
                     <Border x:Name="Rim" BorderBrush="{StaticResource GlassRimBrush}" BorderThickness="1"

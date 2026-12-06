@@ -35,6 +35,7 @@ public static class HomeCards
         "timer" => Timer(),
         "system" => SystemStats(),
         "launcher" => Launcher(),
+        "displays" => Displays(),
         _ => null,
     };
 
@@ -108,6 +109,67 @@ public static class HomeCards
         new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
     // ---------------- cards ----------------
+
+    /// <summary>External monitors over DDC/CI: brightness, contrast, speaker volume and input, per monitor.</summary>
+    private static FrameworkElement Displays()
+    {
+        var svc = Notch.Monitors;
+        var list = new StackPanel();
+        var status = Faint("Looking for monitors…");
+
+        Grid Row(string glyph, string tip, int value, int max, Action<int> set)
+        {
+            var slider = new Slider { Minimum = 0, Maximum = max, Value = value, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), ToolTip = tip, IsMoveToPointEnabled = true };
+            slider.ValueChanged += (_, e) => set((int)Math.Round(e.NewValue));
+            var row = Columns((Icon(glyph, 13), Px(20)), (slider, Star()));
+            row.Margin = new Thickness(0, 1, 0, 1);
+            return row;
+        }
+
+        void Build()
+        {
+            list.Children.Clear();
+            if (svc.Monitors.Count == 0)
+            {
+                status.Text = svc.Scanning ? "Looking for monitors…" : "No external monitor answered over DDC/CI. Plug one in (HDMI / DisplayPort) and turn on DDC/CI in its menu.";
+                list.Children.Add(status);
+                return;
+            }
+            foreach (var m in svc.Monitors)
+            {
+                var name = Text(svc.Monitors.Count > 1 ? $"{m.Index}. {m.Name}" : m.Name, "Title", 12);
+                name.Margin = new Thickness(2, 4, 0, 2);
+                name.TextTrimming = TextTrimming.CharacterEllipsis;
+                list.Children.Add(name);
+                if (m.Brightness is { } b) list.Children.Add(Row(Glyphs.Sun, "Brightness", b, m.BrightnessMax, v => svc.Set(m, MonitorControlService.VcpBrightness, v)));
+                if (m.Contrast is { } c) list.Children.Add(Row("", "Contrast", c, m.ContrastMax, v => svc.Set(m, MonitorControlService.VcpContrast, v)));
+                if (m.Volume is { } vol) list.Children.Add(Row(Glyphs.Volume, "Speaker volume", vol, m.VolumeMax, v => svc.Set(m, MonitorControlService.VcpVolume, v)));
+                if (m.Input is { } input)
+                {
+                    var combo = new ComboBox { Margin = new Thickness(4, 2, 0, 2), ToolTip = "Switch this monitor's input" };
+                    var codes = MonitorControlService.Inputs.Select(i => i.Code).ToList();
+                    if (!codes.Contains(input)) codes.Insert(0, input);
+                    foreach (var code in codes) combo.Items.Add(new ComboBoxItem { Content = MonitorControlService.InputName(code), Tag = code });
+                    combo.SelectedIndex = codes.IndexOf(input);
+                    combo.SelectionChanged += (_, _) =>
+                    {
+                        if (combo.SelectedItem is ComboBoxItem { Tag: int code } && code != m.Input)
+                            svc.Set(m, MonitorControlService.VcpInput, code);
+                    };
+                    list.Children.Add(Columns((Icon(Glyphs.Monitor, 13), Px(20)), (combo, Star())));
+                }
+            }
+        }
+
+        svc.Updated += () => Ui.Post(Build);
+        Build();
+        var body = ScrollList(list);
+        var dock = Layout(Header("Displays", Small(Glyphs.Refresh, "Look for monitors again", () => _ = svc.RefreshAsync())), body);
+        var card = CardOf(dock);
+        var scanned = false;
+        WhileVisible(card, () => { if (!scanned) { scanned = true; _ = svc.RefreshAsync(); } });
+        return card;
+    }
 
     private static FrameworkElement Weather()
     {

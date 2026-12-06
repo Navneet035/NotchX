@@ -78,6 +78,9 @@ internal sealed class GlassBackdrop
         catch { Hide(); return; }
         var rect = new Native.RECT { Left = (int)Math.Round(tl.X), Top = (int)Math.Round(tl.Y), Right = (int)Math.Round(br.X), Bottom = (int)Math.Round(br.Y) };
         var scale = rect.Width / Math.Max(1, pill.ActualWidth);
+        // Called on every layout pass while the pill animates: skip the window move when nothing changed.
+        if (_shown && rect.Left == _lastRect.Left && rect.Top == _lastRect.Top && rect.Width == _lastRect.Width &&
+            rect.Height == _lastRect.Height && radius == _lastRadius) return;
 
         Native.SetWindowPos(_hwnd, notch, rect.Left, rect.Top, rect.Width, rect.Height,
             Native.SWP_NOACTIVATE | (_shown ? 0 : Native.SWP_SHOWWINDOW));
