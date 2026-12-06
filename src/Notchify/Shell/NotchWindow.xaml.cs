@@ -73,7 +73,10 @@ public partial class NotchWindow : Window, INotchShell
         Header.MouseWheel += Header_MouseWheel;
         Header.SizeChanged += Header_SizeChanged;
         PreviewKeyDown += OnPreviewKeyDown;
-        Deactivated += (_, _) => { if (_state == NotchState.Expanded && !_dragging && !_scripted && !CursorOverPill() && PinToggle.IsChecked != true) Collapse(); };
+        Deactivated += (_, _) => { if (_state == NotchState.Expanded && !_dragging && !_scripted && _menusOpen == 0 && !CursorOverPill() && PinToggle.IsChecked != true) Collapse(); };
+        // A right-click menu or a drop-down list is its own little window: moving into it isn't "leaving the notch".
+        EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.OpenedEvent, new RoutedEventHandler((_, _) => MenuOpened()));
+        EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.ClosedEvent, new RoutedEventHandler((_, _) => MenuClosed()));
         // Any drag that starts inside the notch (windows between desktops, shelf files, launcher tiles, Home cards…)
         // keeps it open until the drop: during a drag Windows stops reporting that the mouse is over us.
         AddHandler(DragDrop.QueryContinueDragEvent, new QueryContinueDragEventHandler(OnQueryContinueDrag), true);
@@ -911,6 +914,40 @@ public partial class NotchWindow : Window, INotchShell
 
     private bool _dragging;
 
+    // ---- menus and drop-downs keep the notch open ----
+    private int _menusOpen;
+
+    private void MenuOpened()
+    {
+        _menusOpen++;
+        _collapseTimer.Stop();
+    }
+
+    private void MenuClosed()
+    {
+        _menusOpen = Math.Max(0, _menusOpen - 1);
+        if (_menusOpen > 0) return;
+        // Menu gone and the cursor is elsewhere: close the usual way after the usual delay.
+        Dispatcher.BeginInvoke(() =>
+        {
+            var b = SettingsStore.Current.Behavior;
+            if (_state == NotchState.Expanded && b.AutoCollapse && PinToggle.IsChecked != true && !CursorOverPill())
+            {
+                _collapseTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(600, b.AutoCollapseDelayMs));
+                _collapseTimer.Start();
+            }
+        }, DispatcherPriority.Input);
+    }
+
+    private bool ComboOpen() =>
+        Keyboard.FocusedElement is DependencyObject d && FindAncestor<ComboBox>(d) is { IsDropDownOpen: true };
+
+    private static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
+    {
+        while (d != null && d is not T) d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        return d as T;
+    }
+
     private void OnQueryContinueDrag(object sender, QueryContinueDragEventArgs e)
     {
         var ending = e.EscapePressed || (e.KeyStates & DragDropKeyStates.LeftMouseButton) == 0;
@@ -976,7 +1013,8 @@ public partial class NotchWindow : Window, INotchShell
     {
         if (_state != NotchState.Expanded) { _leaveWatch.Stop(); StopOutsideClickWatch(); return; }
         var b = SettingsStore.Current.Behavior;
-        var holding = !b.AutoCollapse || PinToggle.IsChecked == true || _scripted || LayoutEditor.IsEditing || _dragging
+        var holding = !b.AutoCollapse || PinToggle.IsChecked == true || _scripted || LayoutEditor.IsEditing || _dragging || _menusOpen > 0
+            || ComboOpen()
             || MouseHeld() || (IsActive && Keyboard.FocusedElement is TextBox);
         if (holding || CursorOverPill())
         {
@@ -1034,7 +1072,7 @@ public partial class NotchWindow : Window, INotchShell
     private void OnClickAnywhere(Native.POINT pt)
     {
         if (_state != NotchState.Expanded) { StopOutsideClickWatch(); return; }
-        if (PinToggle.IsChecked == true || _scripted || _dragging) return;
+        if (PinToggle.IsChecked == true || _scripted || _dragging || _menusOpen > 0 || ComboOpen()) return;
         try
         {
             var topLeft = Pill.PointToScreen(new Point(0, 0));

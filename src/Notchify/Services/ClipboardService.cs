@@ -164,7 +164,7 @@ public sealed class ClipboardService
             Directory.CreateDirectory(Paths.Shelf);
             var shelfCopy = ShelfService.Unique(Path.Combine(Paths.Shelf, $"Screenshot {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png"));
             SavePng(img, shelfCopy);
-            Notch.Shelf.Add(new[] { shelfCopy });
+            if (!Notch.Shelf.AddScreenshot(shelfCopy, isClipboardCopy: true)) return;
             Notch.Hub.Show(new Island
             {
                 Key = "capture",

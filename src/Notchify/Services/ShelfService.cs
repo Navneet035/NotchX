@@ -316,6 +316,45 @@ public sealed class ShelfService
         Save();
     }
 
+    // ---- one shelf entry per screenshot ----
+    // Snipping Tool / Win+Shift+S puts the shot in the clipboard *and* auto-saves it to Pictures\Screenshots, so both
+    // the clipboard path and the folder watcher see it. Whichever comes second updates the first instead of adding.
+    private static string? _lastShotPath;
+    private static DateTime _lastShotAt;
+    private static bool _lastShotIsCopy;
+
+    /// <summary>Add a screenshot unless it's the same shot that just arrived the other way. Returns false when skipped.</summary>
+    public bool AddScreenshot(string path, bool isClipboardCopy)
+    {
+        var recent = _lastShotPath != null && (DateTime.Now - _lastShotAt).TotalSeconds < 10;
+        if (recent && _lastShotIsCopy && !isClipboardCopy)
+        {
+            // The real file arrived after our clipboard copy: keep the real one, drop the copy.
+            if (Items.FirstOrDefault(i => string.Equals(i.Path, _lastShotPath, StringComparison.OrdinalIgnoreCase)) is { } copy)
+            {
+                var index = Items.IndexOf(copy);
+                Remove(copy);
+                Items.Insert(Math.Min(index, Items.Count), new ShelfItem { Path = path });
+                Save();
+            }
+            else Add(new[] { path });
+            _lastShotPath = null;
+            return false;
+        }
+        if (recent && isClipboardCopy != _lastShotIsCopy)
+        {
+            // The clipboard copy arrived after the saved file: nothing to add.
+            try { if (isClipboardCopy) File.Delete(path); } catch { }
+            _lastShotPath = null;
+            return false;
+        }
+        Add(new[] { path });
+        _lastShotPath = path;
+        _lastShotAt = DateTime.Now;
+        _lastShotIsCopy = isClipboardCopy;
+        return true;
+    }
+
     public void Clear()
     {
         foreach (var i in Items.ToList()) Remove(i);

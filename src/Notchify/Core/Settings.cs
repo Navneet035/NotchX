@@ -238,7 +238,7 @@ public sealed class HudSettings
 {
     public bool VolumeHud { get; set; } = true;
     /// <summary>Intercept the volume keys so the stock Windows flyout never appears.</summary>
-    public bool ReplaceWindowsVolumeFlyout { get; set; } = false;
+    public bool ReplaceWindowsVolumeFlyout { get; set; } = true;
     public bool BrightnessHud { get; set; } = true;
     public bool CapsLockHud { get; set; } = true;
     public bool KeystrokeHud { get; set; } = false;

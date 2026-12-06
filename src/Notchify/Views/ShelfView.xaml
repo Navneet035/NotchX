@@ -92,6 +92,21 @@
             <TextBlock Style="{StaticResource Caption}" Text="They stay until you drag them out — even across restarts" HorizontalAlignment="Center" />
         </StackPanel>
 
+        <!-- Appears while you drag something out of the Shelf: drop it here to take it off the Shelf. -->
+        <Border x:Name="RemoveZone" Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,6"
+                Height="44" MinWidth="220" Padding="18,0" CornerRadius="22" AllowDrop="True" Visibility="Collapsed" Opacity="0"
+                Background="#E61C1C1E" BorderBrush="#40FF453A" BorderThickness="1"
+                DragEnter="RemoveZone_DragEnter" DragOver="RemoveZone_DragOver" DragLeave="RemoveZone_DragLeave" Drop="RemoveZone_Drop">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="16" ShadowDepth="0" Opacity="0.5" />
+            </Border.Effect>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                <TextBlock x:Name="RemoveIcon" Style="{StaticResource Icon}" Text="&#xE74D;" FontSize="15" Foreground="#FFFF453A" VerticalAlignment="Center" />
+                <TextBlock x:Name="RemoveText" Text="Drop here to remove" FontSize="12.5" FontWeight="SemiBold" Foreground="#E6FFFFFF"
+                           Margin="9,0,0,0" VerticalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
         <!-- "Type to add" panel (filled in code). -->
         <ContentControl x:Name="PickerHost" Grid.Row="1" Focusable="False" />
     </Grid>

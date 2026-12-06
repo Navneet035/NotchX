@@ -161,9 +161,8 @@
                                     <TextBlock x:Name="BatteryText" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,4,0" />
                                     <TextBlock x:Name="BatteryGlyph" Style="{StaticResource Icon}" FontSize="15" />
                                 </StackPanel>
-                                <!-- Window controls sit together in one glass capsule. -->
-                                <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardStrokeBrush}" BorderThickness="1"
-                                        CornerRadius="999" Padding="2" VerticalAlignment="Center">
+                                <!-- Window controls: plain icons that light up on hover, no box around them. -->
+                                <Border Background="Transparent" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
                                         <ToggleButton x:Name="CaffeineToggle" Style="{StaticResource IconToggle}" Width="28" Height="28" FontSize="13" Content="&#xE945;" ToolTip="Keep awake" Click="Caffeine_Click" />
                                         <ToggleButton x:Name="EditToggle" Style="{StaticResource IconToggle}" Width="28" Height="28" FontSize="13" Content="&#xE70F;" ToolTip="Edit layout: add, arrange and resize Home cards; reorder or hide tabs" Click="Edit_Click" />

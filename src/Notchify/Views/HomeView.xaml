@@ -115,35 +115,28 @@
             </Border>
 
             <!-- Volume & output -->
-            <Border Tag="volume" Style="{StaticResource Card}" Padding="10,6">
+            <Border Tag="volume" Style="{StaticResource Card}" Padding="10,8">
                 <StackPanel VerticalAlignment="Center">
-                    <Grid>
+                    <Slider Style="{StaticResource ControlBar}" Tag="{Binding Audio.VolumeGlyph}" Value="{Binding Audio.Volume, Mode=TwoWay}" ToolTip="Volume" />
+                    <Grid Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="28" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Button Style="{StaticResource IconButton}" Content="{Binding Audio.VolumeGlyph}" Click="Mute_Click" ToolTip="Mute / unmute" />
-                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Audio.Volume, Mode=TwoWay}" VerticalAlignment="Center" Margin="4,0" ToolTip="Volume" />
-                        <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="{Binding Audio.Volume, StringFormat={}{0:0}}" TextAlignment="Right" VerticalAlignment="Center" />
+                        <ComboBox Tag="output" DisplayMemberPath="Name" ToolTip="Sound output" FontSize="11.5" />
+                        <Button Grid.Column="1" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="12" Margin="4,0,0,0"
+                                Content="{Binding Audio.VolumeGlyph}" Click="Mute_Click" ToolTip="Mute / unmute" />
                     </Grid>
-                    <ComboBox Tag="output" DisplayMemberPath="Name" ToolTip="Sound output" Margin="0,4,0,0" />
                 </StackPanel>
             </Border>
 
             <!-- Brightness -->
-            <Border Tag="brightness" Style="{StaticResource Card}" Padding="10,6">
+            <Border Tag="brightness" Style="{StaticResource Card}" Padding="10,8">
                 <Grid VerticalAlignment="Center">
-                    <Grid Visibility="{Binding Brightness.CanControl, Converter={StaticResource Vis}}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="30" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="28" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource Icon}" Text="&#xE706;" FontSize="16" ToolTip="Brightness" />
-                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Brightness.Level, Mode=TwoWay}" VerticalAlignment="Center" Margin="4,0" ToolTip="Brightness" />
-                        <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="{Binding Brightness.Level}" TextAlignment="Right" VerticalAlignment="Center" />
-                    </Grid>
+                    <StackPanel Visibility="{Binding Brightness.CanControl, Converter={StaticResource Vis}}">
+                        <TextBlock Style="{StaticResource SectionHeader}" Text="DISPLAY" Margin="3,0,0,6" />
+                        <Slider Style="{StaticResource ControlBar}" Tag="&#xE706;" Value="{Binding Brightness.Level, Mode=TwoWay}" ToolTip="Brightness" />
+                    </StackPanel>
                     <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center"
                                Text="This display doesn't allow brightness control (turn on DDC/CI in the monitor's menu)"
                                Visibility="{Binding Brightness.CanControl, Converter={StaticResource NotVis}}" />
@@ -166,26 +159,9 @@
             <!-- Sound, brightness, output, lock & quick toggles in one card -->
             <Border Tag="controls" Style="{StaticResource Card}" Padding="10,8">
                 <StackPanel VerticalAlignment="Center">
-                    <Grid Margin="0,0,0,2">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="30" />
-                        </Grid.ColumnDefinitions>
-                        <Button Style="{StaticResource IconButton}" Content="{Binding Audio.VolumeGlyph}" Click="Mute_Click" ToolTip="Mute / unmute" />
-                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Audio.Volume, Mode=TwoWay}" VerticalAlignment="Center" Margin="4,0" ToolTip="Volume" />
-                        <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="{Binding Audio.Volume, StringFormat={}{0:0}}" TextAlignment="Right" VerticalAlignment="Center" />
-                    </Grid>
-                    <Grid Margin="0,0,0,4" Visibility="{Binding Brightness.CanControl, Converter={StaticResource Vis}}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="30" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="30" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource Icon}" Text="&#xE706;" ToolTip="Brightness" />
-                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Brightness.Level, Mode=TwoWay}" VerticalAlignment="Center" Margin="4,0" ToolTip="Brightness" />
-                        <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="{Binding Brightness.Level}" TextAlignment="Right" VerticalAlignment="Center" />
-                    </Grid>
+                    <Slider Style="{StaticResource ControlBar}" Tag="{Binding Audio.VolumeGlyph}" Value="{Binding Audio.Volume, Mode=TwoWay}" ToolTip="Volume" Margin="0,0,0,6" />
+                    <Slider Style="{StaticResource ControlBar}" Tag="&#xE706;" Value="{Binding Brightness.Level, Mode=TwoWay}" ToolTip="Brightness" Margin="0,0,0,6"
+                            Visibility="{Binding Brightness.CanControl, Converter={StaticResource Vis}}" />
                     <Grid Margin="0,0,0,6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

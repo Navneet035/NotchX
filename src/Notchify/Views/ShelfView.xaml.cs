@@ -35,6 +35,7 @@ public partial class ShelfView : UserControl
 
     private void OnDrop(object sender, DragEventArgs e)
     {
+        if (_dragged != null) { e.Handled = true; return; } // our own tile dropped back on the shelf
         if (!ShelfService.CanAccept(e.Data)) return;
         _ = Notch.Shelf.AddFromDropAsync(e.Data);
         e.Handled = true;
@@ -58,7 +59,54 @@ public partial class ShelfView : UserControl
         var paths = items.Where(i => i.Exists).Select(i => i.Path).ToArray();
         if (paths.Length == 0) return;
         var data = new DataObject(DataFormats.FileDrop, paths);
-        DragDrop.DoDragDrop(Tiles, data, DragDropEffects.Copy | DragDropEffects.Move);
+        _dragged = items;
+        ShowRemoveZone(true);
+        try { DragDrop.DoDragDrop(Tiles, data, DragDropEffects.Copy | DragDropEffects.Move); }
+        finally { _dragged = null; ShowRemoveZone(false); }
+    }
+
+    // ----- drag to remove -----
+    private List<ShelfItem>? _dragged;
+
+    private void ShowRemoveZone(bool show)
+    {
+        RemoveHot(false);
+        var anim = SettingsStore.Current.Appearance.AnimationsEnabled;
+        if (show)
+        {
+            RemoveZone.Visibility = Visibility.Visible;
+            RemoveZone.BeginAnimation(OpacityProperty, anim ? new System.Windows.Media.Animation.DoubleAnimation(1, TimeSpan.FromMilliseconds(160)) : null);
+            if (!anim) RemoveZone.Opacity = 1;
+        }
+        else
+        {
+            RemoveZone.BeginAnimation(OpacityProperty, null);
+            RemoveZone.Opacity = 0;
+            RemoveZone.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RemoveHot(bool hot)
+    {
+        RemoveZone.Background = new SolidColorBrush(hot ? Color.FromArgb(0xF0, 0xFF, 0x45, 0x3A) : Color.FromArgb(0xE6, 0x1C, 0x1C, 0x1E));
+        RemoveIcon.Foreground = hot ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A));
+        RemoveText.Text = hot ? (_dragged?.Count > 1 ? $"Release to remove {_dragged.Count} items" : "Release to remove") : "Drop here to remove";
+    }
+
+    private void RemoveZone_DragEnter(object sender, DragEventArgs e) { if (_dragged != null) RemoveHot(true); RemoveZone_DragOver(sender, e); }
+    private void RemoveZone_DragLeave(object sender, DragEventArgs e) => RemoveHot(false);
+    private void RemoveZone_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = _dragged != null ? DragDropEffects.Move : DragDropEffects.None;
+        e.Handled = true;
+    }
+    private void RemoveZone_Drop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (_dragged is not { Count: > 0 } items) return;
+        foreach (var i in items.ToList()) Notch.Shelf.Remove(i);
+        ActionStatus.Text = items.Count == 1 ? $"Removed {items[0].Name}" : $"Removed {items.Count} items";
+        ActionStatus.Visibility = Visibility.Visible;
     }
 
     private void Tiles_DoubleClick(object sender, MouseButtonEventArgs e)
