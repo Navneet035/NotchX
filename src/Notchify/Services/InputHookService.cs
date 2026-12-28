@@ -121,13 +121,20 @@ public sealed class HotkeyService
             return false;
         }
         _actions[id] = action;
+        _active.Add(gesture);
         return true;
     }
+
+    private readonly HashSet<string> _active = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Windows accepted this shortcut (false = not valid, or another app has it).</summary>
+    public bool IsActive(string gesture) => _active.Contains(gesture);
 
     public void UnregisterAll()
     {
         foreach (var id in _actions.Keys) Native.UnregisterHotKey(_hwnd, id);
         _actions.Clear();
+        _active.Clear();
     }
 
     public bool Handle(int id)
@@ -135,6 +142,20 @@ public sealed class HotkeyService
         if (!_actions.TryGetValue(id, out var a)) return false;
         a();
         return true;
+    }
+
+    /// <summary>"Ctrl+Shift+1" for pressed keys; null when it would take over a key people type with.</summary>
+    public static string? Format(ModifierKeys mods, Key key)
+    {
+        var isFunctionKey = key is >= Key.F1 and <= Key.F24;
+        if (!isFunctionKey && (mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == 0) return null;
+        var parts = new List<string>();
+        if (mods.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
+        if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
+        if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
+        if (mods.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
+        parts.Add(key is >= Key.D0 and <= Key.D9 ? ((char)('0' + (key - Key.D0))).ToString() : key.ToString());
+        return string.Join("+", parts);
     }
 
     public static bool TryParse(string gesture, out uint mods, out uint vk)
@@ -149,10 +170,11 @@ public sealed class HotkeyService
                 case "shift": mods |= 0x4; break;
                 case "win": case "windows": mods |= 0x8; break;
                 default:
-                    if (Enum.TryParse<Key>(part, true, out var key))
-                        vk = (uint)KeyInterop.VirtualKeyFromKey(key);
-                    else if (part.Length == 1)
+                    // Letters and digits first: Enum.TryParse reads "1" as the enum's number 1, a different key.
+                    if (part.Length == 1 && char.IsAsciiLetterOrDigit(part[0]))
                         vk = char.ToUpperInvariant(part[0]);
+                    else if (!char.IsAsciiDigit(part[0]) && Enum.TryParse<Key>(part, true, out var key))
+                        vk = (uint)KeyInterop.VirtualKeyFromKey(key);
                     break;
             }
         }

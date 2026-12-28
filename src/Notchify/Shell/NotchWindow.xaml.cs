@@ -64,7 +64,9 @@ public partial class NotchWindow : Window, INotchShell
         Header.MouseWheel += Header_MouseWheel;
         Header.SizeChanged += Header_SizeChanged;
         PreviewKeyDown += OnPreviewKeyDown;
-        Deactivated += (_, _) => { if (_state == NotchState.Expanded && !_dragging && !_scripted && !CursorOverPill() && PinToggle.IsChecked != true) Collapse(); };
+        Deactivated += (_, _) => { if (_state == NotchState.Expanded && !_dragging && !_scripted && !PopupOpen() && !CursorOverPill() && PinToggle.IsChecked != true) Collapse(); };
+        // Right-click menus are little windows of their own: moving into one isn't leaving the notch.
+        EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.OpenedEvent, new RoutedEventHandler((m, _) => _openMenus.Add((ContextMenu)m)));
         // Any drag that starts inside the notch (windows between desktops, shelf files, launcher tiles, Home cards…)
         // keeps it open until the drop: during a drag Windows stops reporting that the mouse is over us.
         AddHandler(DragDrop.QueryContinueDragEvent, new QueryContinueDragEventHandler(OnQueryContinueDrag), true);
@@ -87,6 +89,7 @@ public partial class NotchWindow : Window, INotchShell
         Native.SetWindowLong(_hwnd, Native.GWL_EXSTYLE, ex | Native.WS_EX_TOOLWINDOW); // keep out of Alt+Tab
         HwndSource.FromHwnd(_hwnd)!.AddHook(WndProc);
         Native.AddClipboardFormatListener(_hwnd);
+        WTSRegisterSessionNotification(_hwnd, 0 /* this session */);
         Notch.Hotkeys.Attach(_hwnd);
         Notch.Foreground.Start(_hwnd);
         Notch.Foreground.FullscreenChanged += OnFullscreenChanged;
@@ -114,6 +117,14 @@ public partial class NotchWindow : Window, INotchShell
                 break;
             case Native.WM_POWERBROADCAST:
                 Notch.Battery.Refresh();
+                // Back from sleep: displays may have been re-detected, and a transparent window can stop drawing.
+                if (wParam.ToInt64() is 0x07 /* PBT_APMRESUMESUSPEND */ or 0x12 /* PBT_APMRESUMEAUTOMATIC */) ScheduleRecover();
+                break;
+            case 0x02B1: // WM_WTSSESSION_CHANGE: unlocked, reconnected
+                ScheduleRecover();
+                break;
+            case var m when m == TaskbarCreatedMsg && m != 0: // Explorer restarted
+                ScheduleRecover();
                 break;
             case Native.WM_DISPLAYCHANGE:
             case Native.WM_DPICHANGED when !_positioning:
@@ -141,12 +152,26 @@ public partial class NotchWindow : Window, INotchShell
     protected override void OnClosed(EventArgs e)
     {
         Native.RemoveClipboardFormatListener(_hwnd);
+        WTSUnRegisterSessionNotification(_hwnd);
         Notch.Foreground.Stop();
         _glass.Close();
         base.OnClosed(e);
     }
 
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmon, int type, out uint dpiX, out uint dpiY);
+
+    [DllImport("wtsapi32.dll")] private static extern bool WTSRegisterSessionNotification(IntPtr hwnd, int flags);
+    [DllImport("wtsapi32.dll")] private static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int RegisterWindowMessage(string name);
+    private static readonly int TaskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
+
+    /// <summary>The display chosen in Settings, or the main one.</summary>
+    private static System.Windows.Forms.Screen TargetScreen()
+    {
+        var index = SettingsStore.Current.Appearance.DisplayIndex;
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        return index >= 0 && index < screens.Length ? screens[index] : System.Windows.Forms.Screen.PrimaryScreen ?? screens[0];
+    }
 
     /// <summary>Place the (transparent) window centred at the top of the chosen display.</summary>
     private void PositionWindow()
@@ -156,9 +181,7 @@ public partial class NotchWindow : Window, INotchShell
         try
         {
             var a = SettingsStore.Current.Appearance;
-            var screens = System.Windows.Forms.Screen.AllScreens;
-            var screen = a.DisplayIndex >= 0 && a.DisplayIndex < screens.Length ? screens[a.DisplayIndex] : System.Windows.Forms.Screen.PrimaryScreen ?? screens[0];
-            var b = screen.Bounds;
+            var b = TargetScreen().Bounds;
             var hmon = Native.MonitorFromPoint(new Native.POINT { X = b.Left + b.Width / 2, Y = b.Top + 1 }, Native.MONITOR_DEFAULTTONEAREST);
             var scale = GetDpiForMonitor(hmon, 0, out var dpi, out _) == 0 ? dpi / 96.0 : 1.0;
 
@@ -175,18 +198,60 @@ public partial class NotchWindow : Window, INotchShell
         UpdateGlass();
     }
 
+    /// <summary>
+    /// Every few seconds: keep the notch on top, shown and in place. Win+D, an Explorer restart, sleep or a display
+    /// change could otherwise leave it missing until NotchX was restarted.
+    /// </summary>
     private void EnsureTopmost()
     {
-        if (_hwnd == IntPtr.Zero || !IsVisible) return;
+        if (_hwnd == IntPtr.Zero) return;
+        // An island only waits for the mouse while the mouse is really on it.
+        if (Notch.Hub.HoldCurrent && !_dragging && !CursorOverPill()) Notch.Hub.HoldCurrent = false;
+        if (!Native.IsWindowVisible(_hwnd) || Native.IsIconic(_hwnd))
+        {
+            Native.ShowWindow(_hwnd, 4 /* SW_SHOWNOACTIVATE */);
+            PositionWindow();
+        }
+        else if (Native.GetWindowRect(_hwnd, out var r))
+        {
+            var b = TargetScreen().Bounds;
+            if (r.Top != b.Top || Math.Abs(r.Left - (b.Left + (b.Width - (r.Right - r.Left)) / 2)) > 2) PositionWindow();
+        }
+        if (!_hiddenForFullscreen && PillHost.Visibility != Visibility.Visible)
+        {
+            PillHost.Visibility = Visibility.Visible;
+            UpdateGlass();
+        }
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         _glass.KeepBelow(_hwnd);
     }
 
+    private bool _recovering;
+
+    /// <summary>After sleep, unlock or an Explorer restart: let things settle, then place and draw the notch again.</summary>
+    private void ScheduleRecover()
+    {
+        if (_recovering) return;
+        _recovering = true;
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            _recovering = false;
+            PositionWindow();
+            Notch.Foreground.Recheck();
+            RefreshSize(animate: false);
+            InvalidateVisual();
+            EnsureTopmost();
+        };
+        t.Start();
+    }
+
     private void OnFullscreenChanged(bool fullscreen)
     {
-        if (!SettingsStore.Current.Behavior.HideInFullscreen) return;
-        _hiddenForFullscreen = fullscreen;
-        PillHost.Visibility = fullscreen && _state != NotchState.Island ? Visibility.Hidden : Visibility.Visible;
+        // With the setting off it's never hidden, including when it was switched off while hidden.
+        _hiddenForFullscreen = fullscreen && SettingsStore.Current.Behavior.HideInFullscreen;
+        PillHost.Visibility = _hiddenForFullscreen && _state == NotchState.Collapsed ? Visibility.Hidden : Visibility.Visible;
         UpdateGlass();
     }
 
@@ -234,6 +299,8 @@ public partial class NotchWindow : Window, INotchShell
         PositionWindow();
         RefreshSize(animate: false);
         UpdateFill();
+        // Hide-in-full-screen or the display may have changed.
+        if (_hwnd != IntPtr.Zero) OnFullscreenChanged(Notch.Foreground.FullscreenActive);
     }
 
     private string? _tabLabels;
@@ -325,6 +392,7 @@ public partial class NotchWindow : Window, INotchShell
         RefreshSize(animate: true);
         UpdateHeader();
         StartLeaveWatch();
+        if (!_scripted) Notch.Rate.OnOpened();
     }
 
     /// <summary>Which tab the notch opens on: a fixed tab, the last one used, or "smart".</summary>
@@ -350,8 +418,11 @@ public partial class NotchWindow : Window, INotchShell
         StopOutsideClickWatch();
         _peeking = false;
         LayoutEditor.IsEditing = false;
+        var wasOpen = _state == NotchState.Expanded;
+        if (wasOpen) _state = NotchState.Collapsed; // or the waiting island below would be turned away
         if (Notch.Hub.Current != null) GoIsland(Notch.Hub.Current);
         else GoCollapsed(animate: true);
+        if (wasOpen && !_scripted) Notch.Rate.OnClosed();
     }
 
     public void Toggle()
@@ -382,6 +453,7 @@ public partial class NotchWindow : Window, INotchShell
     {
         if (_state == NotchState.Expanded) return; // the open panel wins; island waits its turn
         _state = NotchState.Island;
+        Notch.Hub.HoldCurrent = CursorOverPill(); // a hold left over from an earlier island would keep this one up for good
         PillHost.Visibility = Visibility.Visible;
         IslandLayer.Content = island.CustomContent ?? (object)island;
         ShowLayer(IslandLayer);
@@ -602,7 +674,7 @@ public partial class NotchWindow : Window, INotchShell
     private void Pill_MouseLeave(object sender, MouseEventArgs e)
     {
         _hoverTimer.Stop();
-        if (_state == NotchState.Island) Notch.Hub.HoldCurrent = false;
+        Notch.Hub.HoldCurrent = false; // always: the island may already be gone (a button was clicked)
         if (_peeking) { _peeking = false; Notch.Hub.DismissByKey("peek"); }
         var b = SettingsStore.Current.Behavior;
         if (_state == NotchState.Expanded && b.AutoCollapse && PinToggle.IsChecked != true && !_dragging)
@@ -675,12 +747,30 @@ public partial class NotchWindow : Window, INotchShell
     private static bool MouseHeld() =>
         Mouse.Captured != null && ((Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0);
 
+    private DateTime _lastKey;
+
+    /// <summary>
+    /// Really typing: a key went into a text box in the last few seconds. Having the cursor in one isn't enough, because
+    /// Notes and Search put it there as they open, which used to hold the notch open until you clicked elsewhere.
+    /// </summary>
+    private bool Typing() => IsActive && Keyboard.FocusedElement is TextBox && DateTime.Now - _lastKey < TimeSpan.FromSeconds(10);
+
+    private readonly List<ContextMenu> _openMenus = new();
+
+    /// <summary>A right-click menu or a drop-down list is open. Checked live, so a missed "closed" event can't hold the notch open.</summary>
+    private bool PopupOpen()
+    {
+        _openMenus.RemoveAll(m => !m.IsOpen);
+        return _openMenus.Count > 0 || Mouse.Captured is ComboBox { IsDropDownOpen: true } || Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }
+            || Keyboard.FocusedElement is ComboBoxItem;
+    }
+
     private void LeaveWatch_Tick(object? sender, EventArgs e)
     {
         if (_state != NotchState.Expanded) { _leaveWatch.Stop(); StopOutsideClickWatch(); return; }
         var b = SettingsStore.Current.Behavior;
         var holding = !b.AutoCollapse || PinToggle.IsChecked == true || _scripted || LayoutEditor.IsEditing || _dragging
-            || MouseHeld() || (IsActive && Keyboard.FocusedElement is TextBox);
+            || PopupOpen() || MouseHeld() || Typing();
         if (holding || CursorOverPill())
         {
             if (!holding) _seenInside = true;
@@ -697,8 +787,8 @@ public partial class NotchWindow : Window, INotchShell
     {
         if (_dragging || _scripted || CursorOverPill() || _state != NotchState.Expanded) return;
         // Don't yank the panel away while the user is typing in it or a popup (combo box) is open.
-        if (IsActive && Keyboard.FocusedElement is TextBox) return;
-        if (MouseHeld()) return;
+        if (Typing()) return;
+        if (MouseHeld() || PopupOpen()) return;
         Collapse();
     }
 
@@ -807,6 +897,7 @@ public partial class NotchWindow : Window, INotchShell
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        _lastKey = DateTime.Now;
         if (e.Key == Key.Escape) { Collapse(); e.Handled = true; return; }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is >= Key.D1 and <= Key.D9)
         {

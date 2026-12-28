@@ -6,7 +6,12 @@ namespace Notchify.Core;
 
 public static class Paths
 {
-    public static string Root { get; } = Ensure(MigrateRoot());
+    // Set NOTCHX_DATA to a folder to run a throwaway copy with its own settings: it doesn't touch the real data
+    // or the start-with-Windows entry, and can run beside the installed app.
+    private static readonly string? TestRoot = Environment.GetEnvironmentVariable("NOTCHX_DATA") is { Length: > 0 } dir ? dir : null;
+    public static bool IsTestProfile => TestRoot != null;
+
+    public static string Root { get; } = Ensure(TestRoot ?? MigrateRoot());
 
     /// <summary>
     /// The app was renamed from Notchify to NotchX. On first run, carry the old data folder over

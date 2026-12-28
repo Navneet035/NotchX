@@ -1,6 +1,6 @@
 # NotchX privacy policy
 
-_Last updated: 6 October 2026_
+_Last updated: 28 December 2026_
 
 NotchX is a desktop app for Windows that shows a notch-style panel at the top of your screen. It's built and
 maintained by Navneet Kaur. This policy explains what NotchX does with your information. The short version:
@@ -18,6 +18,8 @@ folder when installed from the Microsoft Store). Nothing in it is uploaded anywh
 - **Notes, reminders, the file shelf list, launcher pins and snippets** you create.
 - **Screen time**: how long each app was in front today, for the Screen time card. You can turn it off in
   Settings › General. It never leaves your PC.
+- **How many days you've used NotchX**, and whether it has asked you for a rating (Microsoft Store version
+  only), so it asks once and never again. Rating happens in the Microsoft Store itself.
 - **A log file** (`notchx.log`) with start-up messages and errors, to help fix bugs. It stays on your PC.
 - **A GitHub token**, only if you enter one to see Copilot usage. It's encrypted with Windows' own data
   protection (DPAPI), so only your Windows account can read it.

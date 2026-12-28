@@ -34,4 +34,6 @@ public static class Notch
     public static ScreenTimeService ScreenTime { get; } = new();
     public static SpacesService Spaces { get; } = new();
     public static WindowListService Windows { get; } = new();
+    public static ClosedClockService ClosedClock { get; } = new();
+    public static RateService Rate { get; } = new();
 }

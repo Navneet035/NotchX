@@ -17,7 +17,7 @@
         <DataTemplate DataType="{x:Type core:LiveActivity}">
             <StackPanel Orientation="Horizontal" Margin="7,0" Background="Transparent" ToolTip="{Binding Detail}"
                         MouseLeftButtonUp="Activity_Click" Tag="{Binding}">
-                <Grid Width="20" Height="20" VerticalAlignment="Center">
+                <Grid Width="20" Height="20" VerticalAlignment="Center" Visibility="{Binding HasIcon, Converter={StaticResource Vis}}">
                     <Border CornerRadius="5" Visibility="{Binding HasImage, Converter={StaticResource Vis}}">
                         <Border.Background>
                             <ImageBrush ImageSource="{Binding Image}" Stretch="UniformToFill" />

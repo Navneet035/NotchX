@@ -406,7 +406,15 @@ public sealed class ForegroundTracker
     private readonly Native.WinEventProc _proc;
     private IntPtr _ownWindow;
 
-    public ForegroundTracker() => _proc = OnEvent;
+    // A window can go in or out of full screen without the foreground changing (F11, a video's full-screen button),
+    // and the hook never fires for that: look again now and then, so the notch always comes back.
+    private readonly System.Windows.Threading.DispatcherTimer _recheck = new() { Interval = TimeSpan.FromMilliseconds(750) };
+
+    public ForegroundTracker()
+    {
+        _proc = OnEvent;
+        _recheck.Tick += (_, _) => Recheck();
+    }
 
     public IntPtr LastExternal { get; private set; }
     public event Action<bool>? FullscreenChanged;
@@ -416,8 +424,12 @@ public sealed class ForegroundTracker
     {
         _ownWindow = ownWindow;
         _hook = Native.SetWinEventHook(0x0003 /* EVENT_SYSTEM_FOREGROUND */, 0x0003, IntPtr.Zero, _proc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
-        OnEvent(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
+        Recheck();
+        _recheck.Start();
     }
+
+    /// <summary>Look at the current foreground window again.</summary>
+    public void Recheck() => OnEvent(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
 
     private void OnEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
@@ -433,12 +445,19 @@ public sealed class ForegroundTracker
         }
     }
 
-    private static bool IsFullscreen(IntPtr hwnd)
+    private bool IsFullscreen(IntPtr hwnd)
     {
+        if (!Native.IsWindowVisible(hwnd) || Native.IsIconic(hwnd)) return false;
+        // Cloaked windows (on another virtual desktop, suspended apps) aren't on screen.
+        if (Native.DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0 && cloaked != 0) return false;
         var cls = Native.GetClassName(hwnd);
-        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Windows.UI.Core.CoreWindow") return false;
+        // The desktop, taskbars, Task View / Alt+Tab and the taskbar's overflow flyout cover the screen without being apps.
+        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow"
+            or "XamlExplorerHostIslandWindow" or "TopLevelWindowForOverflowXamlIsland") return false;
         if (!Native.GetWindowRect(hwnd, out var r)) return false;
         var mon = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
+        // Only an app that's full screen on the notch's own display hides it.
+        if (_ownWindow != IntPtr.Zero && mon != Native.MonitorFromWindow(_ownWindow, Native.MONITOR_DEFAULTTONEAREST)) return false;
         var mi = Native.MONITORINFO.Create();
         if (!Native.GetMonitorInfo(mon, ref mi)) return false;
         return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top &&
@@ -447,6 +466,7 @@ public sealed class ForegroundTracker
 
     public void Stop()
     {
+        _recheck.Stop();
         if (_hook != IntPtr.Zero) Native.UnhookWinEvent(_hook);
     }
 }

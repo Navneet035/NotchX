@@ -47,11 +47,12 @@ NotchX is free and open source.
 ### What's new in this version
 
 ```
-- Notifications: other apps' notifications slide out of the notch, with an unread count and a Notifications tab
-- Mute apps or hide message text for privacy
-- Starts reliably with Windows, even when the PC is slow to start up
-- Copying a screenshot from clipboard history no longer adds a duplicate
-- Screen capture no longer triggers a Do Not Disturb pop-up
+- Clock on the closed notch: see the time without opening it (Settings > Appearance > Clock)
+- The notch no longer goes missing after full-screen videos, sleep or an Explorer restart
+- Pop-ups no longer get stuck, and the notch closes after you leave it, even from a text box
+- Set shortcuts by just pressing the keys (Settings > General)
+- Menus and drop-down lists no longer close the notch while you use them
+- Rate NotchX from Settings > About
 ```
 
 ### Product features (one per line; Partner Center allows up to 20)

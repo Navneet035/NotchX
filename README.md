@@ -50,7 +50,7 @@ This project was **inspired by [Notchy](https://notchy.dev) for macOS**, but it 
 - **Gestures** — scroll or two-finger swipe to switch tabs, scroll on the closed pill to change volume, `Ctrl+1–9` for tabs.
 - **Pop out any tab** into its own floating window — always on top, or pinned to the desktop like a widget.
 - **Hidden from screen capture** with one switch — invisible in OBS, Zoom, Teams and screenshots.
-- **Hides while a game or video is fullscreen.**
+- **Hides while a game or video is fullscreen** on its display, and comes back when it ends.
 - **Any display** — choose the monitor, notch or floating-pill style, and an offset below a taskbar or bezel.
 
 ### Make it yours
@@ -61,7 +61,7 @@ This project was **inspired by [Notchy](https://notchy.dev) for macOS**, but it 
 - **Text size** — scale everything inside the notch.
 - **Animations** — springy open / close, adjustable speed, or off.
 - **Tabs** — named icons; show, hide and reorder them (in the notch or in Settings); tabs that don't fit go on a second row or into a **More ▾** menu; turn any feature off completely.
-- **Clock** — 12- or 24-hour, seconds, AM/PM and date style.
+- **Clock** — 12- or 24-hour, seconds, AM/PM and date style; optionally on the closed notch too, always or only while nothing else is on it.
 - **Your own icons** — give any Launcher or Shelf item a custom picture.
 - **Settings** — 26 pages, every change previews live, and everything is also in a plain `settings.json` you can edit.
 
@@ -200,7 +200,7 @@ See [docs/FEATURES.md](docs/FEATURES.md) for every feature, how it maps to Windo
 
 ## Credits
 
-Built by **Navneet**. Inspired by [Notchy](https://notchy.dev) for macOS.
+Built by **Navneet**, with contributions from [Nikhil](https://github.com/nikhil12458). Inspired by [Notchy](https://notchy.dev) for macOS.
 Lyrics by LRCLIB · Weather by Open-Meteo · Audio via NAudio · PDF editing via PDFsharp.
 
 ## Licence

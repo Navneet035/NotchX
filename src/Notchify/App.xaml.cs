@@ -17,7 +17,7 @@ public partial class App : Application
         base.OnStartup(e);
 
         // "--restart" (Settings › Quit › Restart) waits for the old instance to exit first.
-        _singleInstance = new Mutex(false, @"Local\NotchX.SingleInstance");
+        _singleInstance = new Mutex(false, @"Local\NotchX.SingleInstance" + (Paths.IsTestProfile ? ".Test" : ""));
         bool first;
         try { first = _singleInstance.WaitOne(e.Args.Contains("--restart") ? TimeSpan.FromSeconds(8) : TimeSpan.Zero); }
         catch (AbandonedMutexException) { first = true; }
@@ -60,6 +60,7 @@ public partial class App : Application
         _ = Notch.Media.StartAsync();
 
         Notch.Modules.StartEnabled();
+        Notch.ClosedClock.Start();
         RegisterHotkeys();
         SetupTray();
         ApplyStartup();
@@ -96,6 +97,7 @@ public partial class App : Application
 
     private static void ApplyStartup()
     {
+        if (Paths.IsTestProfile) return; // a test run must never change what starts at sign-in
         if (PackageInfo.IsPackaged)
         {
             _ = ApplyPackagedStartupAsync();

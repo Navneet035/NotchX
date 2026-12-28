@@ -26,11 +26,13 @@ public sealed class LiveActivity : ObservableObject
     public string Id { get; }
     /// <summary>Module id to open when the activity is clicked.</summary>
     public string? OpenTab { get; set; }
-    public string Glyph { get => _glyph; set => Set(ref _glyph, value); }
+    public string Glyph { get => _glyph; set { if (Set(ref _glyph, value)) Raise(nameof(HasIcon)); } }
+    /// <summary>False for text-only activities (the clock).</summary>
+    public bool HasIcon => _image != null || _glyph.Length > 0;
     public string Text { get => _text; set => Set(ref _text, value); }
     public string? Detail { get => _detail; set => Set(ref _detail, value); }
     public Brush Accent { get => _accent; set => Set(ref _accent, value); }
-    public ImageSource? Image { get => _image; set { if (Set(ref _image, value)) Raise(nameof(HasImage)); } }
+    public ImageSource? Image { get => _image; set { if (Set(ref _image, value)) { Raise(nameof(HasImage)); Raise(nameof(HasIcon)); } } }
     public bool HasImage => _image != null;
     public double? Progress { get => _progress; set { if (Set(ref _progress, value)) Raise(nameof(HasProgress)); } }
     public bool HasProgress => _progress.HasValue;
@@ -114,6 +116,7 @@ public sealed class ActivityHub : ObservableObject
         get => _hold;
         set
         {
+            if (_hold == value) return;
             _hold = value;
             if (value) _islandTimer.Stop();
             else if (_current is { Sticky: false }) RestartTimer(_current);

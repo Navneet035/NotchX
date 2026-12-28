@@ -37,7 +37,6 @@ public enum NotificationAccess { Off, NotPackaged, Denied, Error, Ready }
 /// </summary>
 public sealed class NotificationsModule : NotchModule
 {
-    private const string StoreLink = "ms-windows-store://pdp/?productid=9N2LWTDSX986";
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromSeconds(1.5) };
     private readonly HashSet<uint> _unread = new();
     private static readonly Dictionary<string, ImageSource?> IconCache = new();
@@ -334,7 +333,7 @@ public sealed class NotificationsModule : NotchModule
                 message.Children.Add(text);
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) };
                 if (Access == NotificationAccess.NotPackaged)
-                    buttons.Children.Add(Chip("Get it from the Store", (_, _) => Ui.OpenUrl(StoreLink), Glyphs.Download, accent: true));
+                    buttons.Children.Add(Chip("Get it from the Store", (_, _) => Ui.OpenUrl(AppInfo.StoreLink), Glyphs.Download, accent: true));
                 if (Access is NotificationAccess.Denied or NotificationAccess.Error)
                 {
                     buttons.Children.Add(Chip("Open Windows settings", (_, _) => Ui.OpenUrl("ms-settings:privacy-notifications"), Glyphs.Settings, accent: true));

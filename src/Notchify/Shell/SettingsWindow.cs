@@ -257,6 +257,56 @@ public sealed class SettingsWindow : Window
         return Row(label, box, hint);
     }
 
+    /// <summary>Press-to-set shortcut box. Says so when Windows won't accept the combination.</summary>
+    private static UIElement Shortcut(string label, Func<string> get, Action<string> set)
+    {
+        var box = new TextBox { IsReadOnly = true, IsReadOnlyCaretVisible = false, Cursor = Cursors.Hand, Tag = "Click, then press the keys" };
+        System.Windows.Automation.AutomationProperties.SetName(box, label);
+        InputMethod.SetIsInputMethodEnabled(box, false); // a Korean, Japanese or Chinese input method would swallow the keys
+        var problem = Text("", "Caption");
+        problem.Foreground = Ui.Orange;
+        problem.TextWrapping = TextWrapping.Wrap;
+        void Show()
+        {
+            box.Text = get();
+            var bad = get().Length > 0 && !Notch.Hotkeys.IsActive(get());
+            problem.Text = bad ? "This shortcut is used by another app. Try a different one." : "";
+            problem.Visibility = bad ? Visibility.Visible : Visibility.Collapsed;
+        }
+        var capturing = false;
+        void Finish() { if (!capturing) return; capturing = false; Changed(); Show(); }
+        box.GotKeyboardFocus += (_, _) =>
+        {
+            capturing = true;
+            Notch.Hotkeys.UnregisterAll(); // or pressing the current shortcut would run it instead of reaching this box
+            box.Text = "Press the keys…";
+            problem.Visibility = Visibility.Collapsed;
+        };
+        box.LostKeyboardFocus += (_, _) => Finish();
+        box.Unloaded += (_, _) => Finish(); // Settings closed mid-way: the shortcuts must come back on
+        box.PreviewKeyDown += (_, e) =>
+        {
+            var key = e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
+            if (key == Key.Tab && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift) return; // still moves between boxes
+            e.Handled = true;
+            if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin) return;
+            if (key == Key.Escape) { Keyboard.ClearFocus(); return; }
+            if (key is Key.Back or Key.Delete && Keyboard.Modifiers == ModifierKeys.None) { set(""); Keyboard.ClearFocus(); return; }
+            if (HotkeyService.Format(Keyboard.Modifiers, key) is not { } gesture) { box.Text = "Add Ctrl, Alt or Win"; return; }
+            set(gesture);
+            Keyboard.ClearFocus();
+        };
+        // A shortcut another app owns goes straight to that app: all that arrives here is Ctrl or Alt being let go.
+        box.PreviewKeyUp += (_, _) =>
+        {
+            if (!capturing || Keyboard.Modifiers != ModifierKeys.None) return;
+            problem.Text = "Didn't get a full shortcut. If you pressed one, another app is already using it.";
+            problem.Visibility = Visibility.Visible;
+        };
+        Show();
+        return Row(label, new StackPanel { Children = { box, problem } });
+    }
+
     private static UIElement Choice(string label, string[] options, Func<string> get, Action<string> set, Action? after = null, string? hint = null)
     {
         var combo = new ComboBox { ItemsSource = options, SelectedItem = options.Contains(get()) ? get() : options[0] };
@@ -353,7 +403,11 @@ public sealed class SettingsWindow : Window
             Toggle("Show AM / PM", () => c.ShowAmPm, v => c.ShowAmPm = v, Update, "Only matters for 12-hour times"),
             Choice("Date", new[] { ("Day and date (Sat 4 Oct)", "Short"), ("Day only (Sat)", "Day"), ("Full (Saturday, 4 October)", "Long"), ("Numbers, like Windows (04/10/2026)", "Numeric"), ("No date", "None") },
                 () => c.DateStyle, v => c.DateStyle = v, Update),
-            sample);
+            sample,
+            Header("Clock on the closed notch", "See the time without opening the notch. Uses the time format above."),
+            Choice("Show the time", new[] { ("Off", "Off"), ("When nothing else is on it", "Idle"), ("Always", "Always") },
+                () => c.ClosedNotch, v => c.ClosedNotch = v),
+            Toggle("Include the date", () => c.ClosedNotchDate, v => c.ClosedNotchDate = v));
         sample.Text = "Looks like: " + ClockFormat.Header(DateTime.Now);
         return panel;
     }
@@ -375,10 +429,10 @@ public sealed class SettingsWindow : Window
             Header("Startup"),
             Toggle($"Start {AppInfo.Name} with Windows", () => b.StartWithWindows, v => b.StartWithWindows = v),
             Toggle("Show tray icon", () => b.ShowTrayIcon, v => b.ShowTrayIcon = v, tip: "Left-click opens the notch, middle-click toggles Caffeine"),
-            Header("Shortcuts", "Use names like Ctrl+Shift+Space, Alt+N, Win+Shift+K."),
-            Field("Command palette", () => b.PaletteHotkey, v => b.PaletteHotkey = v),
-            Field("Open / close the notch", () => b.ToggleHotkey, v => b.ToggleHotkey = v),
-            Field("Screen capture", () => S.Capture.Hotkey, v => S.Capture.Hotkey = v, "Empty = no shortcut"),
+            Header("Shortcuts", "Click a box and press the keys you want. Backspace removes a shortcut; Esc keeps the old one."),
+            Shortcut("Command palette", () => b.PaletteHotkey, v => b.PaletteHotkey = v),
+            Shortcut("Open / close the notch", () => b.ToggleHotkey, v => b.ToggleHotkey = v),
+            Shortcut("Screen capture", () => S.Capture.Hotkey, v => S.Capture.Hotkey = v),
             Header("Screen time", "Powers the Screen time card. Counted on this PC only; idle time and the lock screen don't count."),
             Toggle("Track screen time", () => b.TrackScreenTime, v => b.TrackScreenTime = v),
             Header("Your data", $"Everything lives in {Paths.Root}."),
@@ -699,7 +753,7 @@ public sealed class SettingsWindow : Window
         var access = mirror?.Access ?? NotificationAccess.Off;
         var accessButtons = new List<UIElement>();
         if (access == NotificationAccess.NotPackaged)
-            accessButtons.Add(Chip("Get NotchX from the Store", (_, _) => Ui.OpenUrl("ms-windows-store://pdp/?productid=9N2LWTDSX986"), Glyphs.Download, accent: true));
+            accessButtons.Add(Chip("Get NotchX from the Store", (_, _) => Ui.OpenUrl(AppInfo.StoreLink), Glyphs.Download, accent: true));
         if (access is NotificationAccess.Denied or NotificationAccess.Error)
             accessButtons.Add(Chip("Open Windows notification access", (_, _) => Ui.OpenUrl("ms-settings:privacy-notifications"), Glyphs.Settings, accent: true));
         return Page(
@@ -986,7 +1040,7 @@ public sealed class SettingsWindow : Window
                 },
             }),
             Toggle("Show a preview island (drag it into any app)", () => c.ShowPreview, v => c.ShowPreview = v),
-            Field("Shortcut", () => c.Hotkey, v => c.Hotkey = v, "e.g. Ctrl+Shift+X — empty = none"),
+            Shortcut("Shortcut", () => c.Hotkey, v => c.Hotkey = v),
             Header("Windows screenshots"),
             Toggle("Put Win+PrtScn / Snipping Tool saves on the Shelf", () => S.Huds.ScreenshotShelf, v => S.Huds.ScreenshotShelf = v, () => Notch.Modules.Restart("filealerts")));
     }
@@ -1277,6 +1331,9 @@ public sealed class SettingsWindow : Window
             new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 8), Children = { logo, title } },
             Note("An open-source, fully customisable Dynamic-Island-style notch for Windows. MIT licensed."),
             Buttons(
+                RateService.CanRate
+                    ? Chip($"Rate {AppInfo.Name}", (_, _) => { Close(); RateService.Open(); }, Glyphs.Star, accent: true)
+                    : Chip("Get it from the Store", (_, _) => Ui.OpenUrl(AppInfo.StoreLink), Glyphs.Download, accent: true),
                 Chip("Project page", (_, _) => Ui.OpenUrl(AppInfo.RepoUrl), Glyphs.Globe),
                 Chip("Open data folder", (_, _) => Ui.OpenUrl(Paths.Root), Glyphs.Folder),
                 Chip("View log", (_, _) => Ui.OpenUrl(Log.FilePath), Glyphs.Document)),

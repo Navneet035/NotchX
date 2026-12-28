@@ -27,6 +27,17 @@ public sealed class AppSettings
     public DocumentSettings Documents { get; set; } = new();
     public ClockSettings Clock { get; set; } = new();
     public NotificationSettings Notifications { get; set; } = new();
+    public RateSettings Rate { get; set; } = new();
+}
+
+/// <summary>For the one-time "Enjoying NotchX?" question (Microsoft Store build only). Stays on this PC.</summary>
+public sealed class RateSettings
+{
+    /// <summary>Different days the notch has been opened on.</summary>
+    public int DaysUsed { get; set; }
+    public string LastDay { get; set; } = "";
+    /// <summary>Asked already, or the rating box was opened: never ask again.</summary>
+    public bool Asked { get; set; }
 }
 
 /// <summary>Other apps' notifications mirrored in the notch (Microsoft Store build only).</summary>
@@ -56,6 +67,10 @@ public sealed class ClockSettings
     public bool ShowAmPm { get; set; } = true;
     /// <summary>Date next to the header clock: "None", "Day" (Sat), "Short" (Sat 4 Oct), "Long" (Saturday, 4 October) or "Numeric" (Windows' short date).</summary>
     public string DateStyle { get; set; } = "Short";
+    /// <summary>The time on the closed notch: "Off", "Idle" (only while nothing else is on it) or "Always".</summary>
+    public string ClosedNotch { get; set; } = "Off";
+    /// <summary>Put the date in front of the time on the closed notch.</summary>
+    public bool ClosedNotchDate { get; set; } = false;
 }
 
 public sealed class DocumentSettings

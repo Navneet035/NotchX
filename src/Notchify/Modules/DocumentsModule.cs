@@ -307,6 +307,8 @@ internal sealed class DocumentsView : Grid
 
     private void BuildEditor()
     {
+        // Editing keeps the notch open, but only while the editor is on screen: switching tabs lets it close again.
+        _editor.IsVisibleChanged += (_, _) => { if (_session != null) Notch.Shell.KeepOpen = _editor.IsVisible; };
         // Row 1: back, title, save
         var back = IconButton(Glyphs.Left, "Back to Documents", (_, _) => CloseEditor());
         var save = Chip("Save", async (_, _) => await Save(null), Glyphs.Save, accent: true);
